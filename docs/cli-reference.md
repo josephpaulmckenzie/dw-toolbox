@@ -1,6 +1,6 @@
 # DW Toolbox CLI reference
 
-Complete command syntax, behavior, defaults, and safety boundaries for the TypeScript CLI. Use dw --help for the compact catalog, dw help COMMAND or dw COMMAND --help for command help. Canonical names below include the Phase 1 two-word families (`dw git …`, `dw project …`, `dw test …`); every old one-word name remains a permanent alias — run `dw help aliases` for the table. `dw git --help`, `dw project --help`, and `dw test --help` list each family; note `dw test [PATH]` is the alias for `dw project test [PATH]`, while `dw test self|integration|hardening` are the test family.
+Complete command syntax, behavior, defaults, and safety boundaries for the TypeScript CLI. Use dw --help for the compact catalog, dw help COMMAND or dw COMMAND --help for command help. Canonical names below include the Phase 1 two-word families (`dw git …`, `dw project …`, `dw test …`) and the Phase 2 families (`dw backup …`, `dw data …`, `dw cleanup …`, `dw mac …`, `dw node audit`); every old one-word name remains a permanent alias — run `dw help aliases` for the table. Each family's `--help` lists its members; note `dw test [PATH]` is the alias for `dw project test [PATH]` and `dw backup [PATH]` is the alias for `dw backup source [PATH]`, while `dw test self|integration|hardening` and `dw backup source|verify|recovery-plan` are the families.
 
 The legacy migration comparison and command-by-command verification status are documented in [legacy-parity-audit.md](legacy-parity-audit.md).
 
@@ -333,34 +333,40 @@ Usage: dw aws-dynamodb-backup TABLE_NAME [REGION]
 Creates an on-demand DynamoDB backup after interactive confirmation. Verify the AWS account, region, table, and potential backup cost before approving.
 ```
 
-### disk
+### mac disk
 
 ```text
-Usage: dw disk
+Usage: dw mac disk
 
 Reports filesystem capacity and selected local cache-directory sizes to help identify storage pressure.
 
 Read-only; does not delete or modify files.
+
+Alias: dw disk (permanent).
 ```
 
-### large-files
+### mac large-files
 
 ```text
-Usage: dw large-files [ROOT_DIRECTORY]
+Usage: dw mac large-files [ROOT_DIRECTORY]
 
 Finds regular files larger than 100 MB below ROOT_DIRECTORY and reports sizes for up to 30 matches.
 
 ROOT_DIRECTORY defaults to the user home directory. Read-only.
+
+Alias: dw large-files (permanent).
 ```
 
-### network
+### mac network
 
 ```text
-Usage: dw network
+Usage: dw mac network
 
 Runs local DNS and network connectivity diagnostics and prints relevant macOS network configuration.
 
 Diagnostic only; it does not change network settings.
+
+Alias: dw network (permanent).
 ```
 
 ### docker
@@ -393,24 +399,28 @@ start launches the MCP server, tunnel, and live log Terminal tabs; stop terminat
 Uses the installed ~/bin/cv-mcp and ~/bin/cv-mcp-stop helper scripts.
 ```
 
-### mac-backup
+### mac backup
 
 ```text
-Usage: dw mac-backup
+Usage: dw mac backup
 
 Inspects macOS Time Machine backup status, configured destinations, and available backup information.
 
 Read-only; does not start, stop, or delete backups.
+
+Alias: dw mac-backup (permanent).
 ```
 
-### mac-startup
+### mac startup
 
 ```text
-Usage: dw mac-startup
+Usage: dw mac startup
 
 Inventories macOS login items and LaunchAgents relevant to startup behavior.
 
 Read-only; does not enable, disable, load, unload, or remove startup items.
+
+Alias: dw mac-startup (permanent).
 ```
 
 ### pi-health
@@ -423,86 +433,104 @@ Connects over SSH in batch mode with an eight-second connection timeout and repo
 Requires SSH access and configured key-based authentication. Inspection only; does not restart services or change the Pi.
 ```
 
-### backup
+### backup source
 
 ```text
-Usage: dw backup [PROJECT_PATH]
+Usage: dw backup source [PROJECT_PATH]
 
 Creates a timestamped source archive for the selected project, excluding dependency/build/cache directories and common credential files.
 
 PROJECT_PATH defaults to CV_PROJECT_DIR, then the current directory. Protect the resulting archive as project data.
+
+Alias: dw backup [PROJECT_PATH] (permanent). Note dw backup source|verify|recovery-plan are the backup family; dw backup --help shows that family.
 ```
 
-### backup-verify
+### backup verify
 
 ```text
-Usage: dw backup-verify ARCHIVE.tar.gz
+Usage: dw backup verify ARCHIVE.tar.gz
 
 Checks that the source archive is readable and validates its checksum sidecar when present.
 
 Read-only verification; does not extract or overwrite files.
+
+Alias: dw backup-verify (permanent).
 ```
 
-### cleanup-preview
+### cleanup preview
 
 ```text
-Usage: dw cleanup-preview [PROJECT_PATH]
+Usage: dw cleanup preview [PROJECT_PATH]
 
 Previews only the allowlisted Python cache directories eligible for cleanup. Removes nothing.
+
+Alias: dw cleanup-preview (permanent).
 ```
 
-### cleanup-safe
+### cleanup safe
 
 ```text
-Usage: dw cleanup-safe [PROJECT_PATH] [--yes]
+Usage: dw cleanup safe [PROJECT_PATH] [--yes]
 
 Removes only allowlisted __pycache__, .pytest_cache, and .mypy_cache directories. Without --yes, asks for confirmation. Never targets project data, uploads, .tmp, node_modules, or dist.
+
+Alias: dw cleanup-safe (permanent).
 ```
 
-### recovery-plan
+### backup recovery-plan
 
 ```text
-Usage: dw recovery-plan [PROJECT_PATH]
+Usage: dw backup recovery-plan [PROJECT_PATH]
 
 Writes a private recovery-readiness report covering local project/Git state and available recovery context.
 
 Does not read .env contents, secret values, catalog records, or database items. Does not create backups or modify cloud resources.
+
+Alias: dw recovery-plan (permanent).
 ```
 
-### data-backup
+### data backup
 
 ```text
-Usage: dw data-backup SOURCE_DIRECTORY [--output DIRECTORY] [--recipient AGE_RECIPIENT | --gpg]
+Usage: dw data backup SOURCE_DIRECTORY [--output DIRECTORY] [--recipient AGE_RECIPIENT | --gpg]
 
 Creates an encrypted archive using age or GPG. Exactly one encryption mode is required. The destination must be outside the source directory.
 
-Example: dw data-backup ./data --recipient age1... --output ~/Backups
+Example: dw data backup ./data --recipient age1... --output ~/Backups
+
+Alias: dw data-backup (permanent).
 ```
 
-### data-verify
+### data verify
 
 ```text
-Usage: dw data-verify ENCRYPTED_ARCHIVE.age|.gpg
+Usage: dw data verify ENCRYPTED_ARCHIVE.age|.gpg
 
 Checks an adjacent checksum when present, tests decryption, and validates tar readability. Does not restore data.
+
+Alias: dw data-verify (permanent).
 ```
 
-### data-restore-drill
+### data restore-drill
 
 ```text
-Usage: dw data-restore-drill ENCRYPTED_ARCHIVE.age|.gpg
+Usage: dw data restore-drill ENCRYPTED_ARCHIVE.age|.gpg
 
 Decrypts and extracts an archive into a new isolated directory under ~/Restore-Drills. Rejects unsafe archive paths and does not overwrite the live project.
+
+Alias: dw data-restore-drill (permanent).
 ```
 
-### node-audit
+### node audit
 
 ```text
-Usage: dw node-audit [PROJECT_PATH]
+Usage: dw node audit [PROJECT_PATH]
 
 Reports Node.js/npm versions, installed top-level dependency health, and the production dependency audit.
 
 Runs npm ls and npm audit --omit=dev. Does not update dependencies or rewrite lockfiles.
+
+Alias: dw node-audit (permanent).
 ```
 
 ### playwright

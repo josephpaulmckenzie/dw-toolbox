@@ -113,14 +113,21 @@ The Doctor Who naming is not just decoration — each enemy has a job:
 Phase 1 namespaces (2026-12-21) group the plain functional commands
 into two-word families — `dw git …` (status, check, recovery, sync,
 release-check), `dw project …` (snapshot, test, preflight, verify,
-config-check, report), and `dw test …` (self, integration, hardening);
-`dw git --help`, `dw project --help`, and `dw test --help` list each
-family. The old one-word names (`dw status`, `dw sync`, `dw test`,
-`dw self-test`, …) are permanent aliases that route identically with
-no deprecation warning — `dw help aliases` prints the full table.
-One collision to know: `dw test [PATH]` still runs the project checks
-(alias for `dw project test`), while `dw test self|integration|hardening`
-are the test family and `dw test --help` shows that family. Roster
+config-check, report), and `dw test …` (self, integration, hardening).
+Phase 2 namespaces (2026-12-22) add `dw backup …` (source, verify,
+recovery-plan), `dw data …` (backup, verify, restore-drill),
+`dw cleanup …` (preview, safe), `dw mac …` (disk, large-files,
+network, backup, startup), and `dw node audit`; each family's
+`--help` lists its members. The old one-word names (`dw status`,
+`dw sync`, `dw test`, `dw self-test`, `dw disk`, `dw cleanup-safe`,
+…) are permanent aliases that route identically with no deprecation
+warning — `dw help aliases` prints the full table. Two collisions to
+know: `dw test [PATH]` still runs the project checks (alias for
+`dw project test`), while `dw test self|integration|hardening` are
+the test family and `dw test --help` shows that family; likewise
+`dw backup [PATH]` still creates a source archive (alias for
+`dw backup source`), while `dw backup source|verify|recovery-plan`
+are the backup family and `dw backup --help` shows that family. Roster
 aliases work too: `dw daleks`, `dw angels`, `dw whisperman`,
 `dw whispermen`, and `dw cybermen` route to the canonical commands
 (aliases don't inflate the 55 canonical leaf-command count). Roster portraits show in
@@ -171,38 +178,38 @@ AWS commands use the configured AWS CLI identity. The default region is AWS_REGI
 
 ### macOS and system diagnostics
 
-| Command                   | Purpose                                               |
-| ------------------------- | ----------------------------------------------------- |
-| disk                      | Filesystem capacity and disk usage                    |
-| large-files [DIRECTORY]   | Large-file scan; defaults to the home directory       |
-| network                   | Network interfaces, DNS, and connectivity             |
-| docker                    | Docker and Colima availability/status                 |
-| mac-backup                | Time Machine status, destinations, and recent backups |
-| mac-startup               | macOS startup/login item inspection                   |
-| pi-health USER@HOST       | Read-only Raspberry Pi health diagnostics over SSH    |
-| node-audit [PROJECT_PATH] | Node/npm versions and dependency audit                |
-| playwright [PROJECT_PATH] | Playwright/browser test setup diagnostics             |
+| Command                     | Purpose                                               |
+| --------------------------- | ----------------------------------------------------- |
+| mac disk                    | Filesystem capacity and disk usage                    |
+| mac large-files [DIRECTORY] | Large-file scan; defaults to the home directory       |
+| mac network                 | Network interfaces, DNS, and connectivity             |
+| docker                      | Docker and Colima availability/status                 |
+| mac backup                  | Time Machine status, destinations, and recent backups |
+| mac startup                 | macOS startup/login item inspection                   |
+| pi-health USER@HOST         | Read-only Raspberry Pi health diagnostics over SSH    |
+| node audit [PROJECT_PATH]   | Node/npm versions and dependency audit                |
+| playwright [PROJECT_PATH]   | Playwright/browser test setup diagnostics             |
 
 ### Backup and recovery
 
 | Command                                | Purpose                                                      |
 | -------------------------------------- | ------------------------------------------------------------ |
-| backup [PROJECT_PATH]                  | Source archive outside the repository                        |
-| backup-verify ARCHIVE.tar.gz           | Archive readability and checksum verification                |
-| data-backup SOURCE_DIRECTORY [OPTIONS] | Encrypted data archive                                       |
-| data-verify ARCHIVE.age or .gpg        | Encrypted archive and checksum verification                  |
-| data-restore-drill ARCHIVE.age or .gpg | Validate and restore into an isolated temporary location     |
-| recovery-plan [PROJECT_PATH]           | Recovery-readiness report                                    |
-| cleanup-preview [PROJECT_PATH]         | Preview exact test-cache cleanup targets                     |
-| cleanup-safe [PROJECT_PATH] [--yes]    | Remove allowlisted test-cache directories after confirmation |
+| backup source [PROJECT_PATH]           | Source archive outside the repository                        |
+| backup verify ARCHIVE.tar.gz           | Archive readability and checksum verification                |
+| data backup SOURCE_DIRECTORY [OPTIONS] | Encrypted data archive                                       |
+| data verify ARCHIVE.age or .gpg        | Encrypted archive and checksum verification                  |
+| data restore-drill ARCHIVE.age or .gpg | Validate and restore into an isolated temporary location     |
+| backup recovery-plan [PROJECT_PATH]    | Recovery-readiness report                                    |
+| cleanup preview [PROJECT_PATH]         | Preview exact test-cache cleanup targets                     |
+| cleanup safe [PROJECT_PATH] [--yes]    | Remove allowlisted test-cache directories after confirmation |
 
 Encrypted data backup examples:
 
 ```sh
-dw data-backup ./data --recipient AGE_RECIPIENT
-dw data-backup ./data --gpg
-dw data-verify ~/Backups/collectors-vault-data/backup.age
-dw data-restore-drill ~/Backups/collectors-vault-data/backup.age
+dw data backup ./data --recipient AGE_RECIPIENT
+dw data backup ./data --gpg
+dw data verify ~/Backups/collectors-vault-data/backup.age
+dw data restore-drill ~/Backups/collectors-vault-data/backup.age
 ```
 
 Choose exactly one encryption mode: **--recipient** for age or **--gpg** for GPG. Keep recipient/private-key material outside the backup archive.
@@ -428,7 +435,7 @@ The audit does not start or stop MCP processes, start Colima, modify AWS resourc
 - **AWS:** inspection is read-only. Change-set inspection never executes a change set. DynamoDB backup creation requires exact interactive confirmation.
 - **Data backups:** encryption with age or GPG is mandatory and the destination is external.
 - **Restore drills:** archive paths, traversal entries, links, and special files are rejected before extraction.
-- **Cleanup:** `cleanup-safe` deletion is limited to named test-cache directories and requires confirmation. The Dalek only ever moves junk to the Trash (dry-run by default, `--yes` to act), never permanently deletes, and never touches `~/Documents/Code`, `~/Documents/Archive`, or the photo library.
+- **Cleanup:** `cleanup safe` deletion is limited to named test-cache directories and requires confirmation. The Dalek only ever moves junk to the Trash (dry-run by default, `--yes` to act), never permanently deletes, and never touches `~/Documents/Code`, `~/Documents/Archive`, or the photo library.
 - **Snapshots:** Angel snapshots are additive archives with SHA-256 manifests; `angel restore` is dry-run only and never overwrites anything itself.
 - **Materialization:** `tardis` checks are read-only reachability probes with short timeouts — no tokens, no authenticated calls, nothing started or stopped. `tardis back` restore is dry-run only, same as `angel restore`.
 - **Master:** scheduling is opt-in per job by name; the installer enables nothing. Jobs are an allowlist (no arbitrary commands, no scheduled git sync/push, Dalek report-only). The one scheduled mutating job, `angel-snapshot`, keeps the Whisper secret pre-scan and aborts scheduled runs on findings unless `--force-secrets` was recorded at enable time. Config is mode 0600 under `~/Library/Application Support/dw-toolbox/`; logs under `~/Library/Logs/dw-toolbox/`.
@@ -560,8 +567,10 @@ as `cv`, so don't "fix" them without thinking about what depends on them:
 
 Subcommand names stayed the same through that rename; the later Phase 1
 namespace rename (2026-12-21) made `git`/`project`/`test` families
-canonical (`dw git status`, `dw project test`, `dw test self`, …) while
-keeping every old one-word name as a permanent alias (`dw help aliases`).
+canonical (`dw git status`, `dw project test`, `dw test self`, …), and
+Phase 2 (2026-12-22) added `backup`/`data`/`cleanup`/`mac`/`node`
+families (`dw mac disk`, `dw cleanup safe`, …), while keeping every
+old one-word name as a permanent alias (`dw help aliases`).
 
 ## Rollback
 

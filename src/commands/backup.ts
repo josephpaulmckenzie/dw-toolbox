@@ -183,7 +183,7 @@ export async function dataBackup(source: string, args: readonly string[]): Promi
     } else if (a === '--gpg') gpg = true;
     else if (a === '--help' || a === '-h') {
       process.stdout.write(
-        'Usage: dw data-backup SOURCE_DIRECTORY [--output DIRECTORY] [--recipient AGE_RECIPIENT | --gpg]\n',
+        'Usage: dw data backup SOURCE_DIRECTORY [--output DIRECTORY] [--recipient AGE_RECIPIENT | --gpg]\n',
       );
       return 0;
     } else if (a.startsWith('--')) throw new Error('Unknown option: ' + a);
@@ -191,7 +191,7 @@ export async function dataBackup(source: string, args: readonly string[]): Promi
   }
   if (!source || !(await exists(source)))
     throw new Error(
-      'Usage: dw data-backup SOURCE_DIRECTORY [--output DIRECTORY] --recipient AGE_RECIPIENT|--gpg',
+      'Usage: dw data backup SOURCE_DIRECTORY [--output DIRECTORY] --recipient AGE_RECIPIENT|--gpg',
     );
   if (Boolean(recipient) === gpg)
     throw new Error('Choose exactly one encryption mode: --recipient or --gpg.');
@@ -303,7 +303,7 @@ export async function dataBackup(source: string, args: readonly string[]): Promi
 /** Verify an optional checksum, decrypt to temporary storage, and list an encrypted archive without extracting it. */
 export async function dataVerify(archive: string): Promise<number> {
   if (!archive || !(await exists(archive)))
-    throw new Error('Usage: dw data-verify ENCRYPTED_ARCHIVE.age|.gpg');
+    throw new Error('Usage: dw data verify ENCRYPTED_ARCHIVE.age|.gpg');
   const ext = archive.endsWith('.age') ? 'age' : archive.endsWith('.gpg') ? 'gpg' : '';
   if (!ext) throw new Error('Unsupported archive extension. Expected .age or .gpg.');
   if (!(await findExecutable(ext))) throw new Error(ext + ' is required to test decryption.');
@@ -345,7 +345,7 @@ export async function validateTarArchive(payload: string): Promise<number> {
 /** Decrypt and validate an archive before extracting it to a separate restore-drill directory. */
 export async function dataRestoreDrill(archive: string): Promise<number> {
   if (!archive || !(await exists(archive)))
-    throw new Error('Usage: dw data-restore-drill ENCRYPTED_ARCHIVE.age|.gpg');
+    throw new Error('Usage: dw data restore-drill ENCRYPTED_ARCHIVE.age|.gpg');
   const checksum = archive + '.sha256';
   if (await exists(checksum)) {
     await verifyChecksumSidecar(archive);

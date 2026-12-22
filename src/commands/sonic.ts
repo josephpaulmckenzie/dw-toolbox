@@ -336,7 +336,7 @@ async function systemFindings(options: SonicOptions): Promise<SonicFinding[]> {
       severity: 'medium',
       title: 'Time Machine backup is stale',
       evidence: `Latest backup is ${Math.round(tmAge / 86400000)}d old.`,
-      fixLabel: 'no automatic fix — connect the backup disk (dw mac-backup)',
+      fixLabel: 'no automatic fix — connect the backup disk (dw mac backup)',
     });
   }
   return findings;

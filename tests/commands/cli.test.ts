@@ -29,28 +29,28 @@ const commands = [
   'aws-changeset',
   'aws-recovery-inventory',
   'aws-dynamodb-backup',
-  'disk',
-  'large-files',
-  'network',
+  'mac disk',
+  'mac large-files',
+  'mac network',
   'docker',
   'novnc',
   'mcp',
-  'mac-backup',
-  'mac-startup',
+  'mac backup',
+  'mac startup',
   'pi-health',
   'git check',
   'git recovery',
-  'backup',
-  'backup-verify',
-  'cleanup-preview',
-  'cleanup-safe',
-  'recovery-plan',
-  'data-backup',
-  'data-verify',
-  'data-restore-drill',
+  'backup source',
+  'backup verify',
+  'cleanup preview',
+  'cleanup safe',
+  'backup recovery-plan',
+  'data backup',
+  'data verify',
+  'data restore-drill',
   'vault-integrity',
   'project config-check',
-  'node-audit',
+  'node audit',
   'playwright',
   'project report',
   'test self',
@@ -80,6 +80,20 @@ const aliases: Readonly<Record<string, string>> = {
   'self-test': 'test self',
   'integration-test': 'test integration',
   'hardening-test': 'test hardening',
+  backup: 'backup source',
+  'backup-verify': 'backup verify',
+  'recovery-plan': 'backup recovery-plan',
+  'data-backup': 'data backup',
+  'data-verify': 'data verify',
+  'data-restore-drill': 'data restore-drill',
+  'cleanup-preview': 'cleanup preview',
+  'cleanup-safe': 'cleanup safe',
+  disk: 'mac disk',
+  'large-files': 'mac large-files',
+  network: 'mac network',
+  'mac-backup': 'mac backup',
+  'mac-startup': 'mac startup',
+  'node-audit': 'node audit',
 };
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -344,8 +358,10 @@ describe('legacy CLI command parity', () => {
 
 describe('Phase 1 namespace dispatch', () => {
   it('routes canonical and alias spellings to identical help for every rename', async () => {
-    const renames = Object.entries(aliases).filter(([oldName]) => oldName !== 'test');
-    // Collision ('test') is covered separately below. Spawns run in
+    const renames = Object.entries(aliases).filter(
+      ([oldName]) => oldName !== 'test' && oldName !== 'backup',
+    );
+    // Collisions ('test', 'backup') are covered separately below. Spawns run in
     // parallel so the suite stays fast on small machines.
     const results = [];
     for (let i = 0; i < renames.length; i += 4) {
@@ -481,5 +497,114 @@ describe('Phase 1 namespace dispatch', () => {
     expect(mainHelp.stdout).toContain('dw help aliases');
     expect(mainHelp.stdout).not.toContain('  status [PATH]');
     expect(mainHelp.stdout).not.toContain('  self-test');
+  }, 60_000);
+});
+
+describe('Phase 2 namespace dispatch', () => {
+  it('resolves the dw backup collision: path/nothing is backup source, members are the family', async () => {
+    const familyHelp = await runCli(['backup', '--help']);
+    expect(familyHelp.code).toBe(0);
+    expect(familyHelp.stdout).toContain('Usage: dw backup COMMAND');
+    for (const member of ['source', 'verify', 'recovery-plan']) {
+      expect(familyHelp.stdout).toContain(`dw backup ${member}`);
+    }
+    expect(familyHelp.stdout).toContain('dw backup [PATH] is the permanent alias');
+    expect(familyHelp.stdout).toContain('dw backup source');
+
+    const sourceHelp = await runCli(['backup', 'source', '--help']);
+    expect(sourceHelp.code).toBe(0);
+    expect(sourceHelp.stdout).toContain('Usage: dw backup source [PROJECT_PATH]');
+    expect(sourceHelp.stdout).toContain('Alias: dw backup [PROJECT_PATH] (permanent)');
+
+    // dw backup <path> and dw backup source <path> dispatch identically.
+    const aliasPath = await runCli(['backup', '/nonexistent-dw-namespace2']);
+    const canonicalPath = await runCli(['backup', 'source', '/nonexistent-dw-namespace2']);
+    expect(aliasPath.code).toBe(canonicalPath.code);
+    expect(aliasPath.stderr).toBe(canonicalPath.stderr);
+
+    // dw backup alone in a non-repo directory is backup source, not family help.
+    const alone = await runCli(['backup'], os.tmpdir());
+    expect(alone.code).toBe(1);
+    expect(alone.stderr).toContain('Source directory must be a Git worktree');
+  }, 60_000);
+
+  it('prints family help for dw data / cleanup / mac / node alone and with --help', async () => {
+    const families: Record<string, string[]> = {
+      data: ['backup', 'verify', 'restore-drill'],
+      cleanup: ['preview', 'safe'],
+      mac: ['disk', 'large-files', 'network', 'backup', 'startup'],
+      node: ['audit'],
+    };
+    for (const [head, members] of Object.entries(families)) {
+      const [help, alone] = await Promise.all([runCli([head, '--help']), runCli([head])]);
+      expect(help.code, `dw ${head} --help`).toBe(0);
+      expect(help.stdout).toContain(`Usage: dw ${head} COMMAND`);
+      expect(alone.code, `dw ${head} alone`).toBe(0);
+      expect(alone.stdout).toBe(help.stdout);
+      for (const member of members) {
+        expect(help.stdout).toContain(`dw ${head} ${member}`);
+      }
+    }
+  }, 60_000);
+
+  it('rejects unknown Phase 2 family members with exit 2 listing the members', async () => {
+    for (const head of ['data', 'cleanup', 'mac', 'node'] as const) {
+      const result = await runCli([head, 'bogus']);
+      expect(result.code, `dw ${head} bogus`).toBe(2);
+      expect(result.stderr).toContain(`Unknown dw ${head} command: bogus`);
+      expect(result.stderr).toContain('Members:');
+      expect(result.stderr).toContain(`dw ${head} `);
+    }
+    const badTopic = await runCli(['help', 'mac', 'bogus']);
+    expect(badTopic.code).toBe(2);
+    expect(badTopic.stderr).toContain('Members:');
+  }, 60_000);
+
+  it('supports Phase 2 two-word help topics, alias topics, and dw help aliases rows', async () => {
+    const twoWord = await runCli(['help', 'mac', 'disk']);
+    expect(twoWord.code).toBe(0);
+    expect(twoWord.stdout).toContain('Usage: dw mac disk');
+    expect(twoWord.stdout).toContain('Alias: dw disk (permanent)');
+
+    const aliasTopic = await runCli(['help', 'disk']);
+    expect(aliasTopic.stdout).toBe(twoWord.stdout);
+
+    const familyTopic = await runCli(['help', 'backup']);
+    expect(familyTopic.code).toBe(0);
+    expect(familyTopic.stdout).toContain('Usage: dw backup COMMAND');
+    const backupVerifyTopic = await runCli(['help', 'backup', 'verify']);
+    expect(backupVerifyTopic.stdout).toContain('Usage: dw backup verify');
+
+    const aliasesHelp = await runCli(['help', 'aliases']);
+    expect(aliasesHelp.code).toBe(0);
+    for (const [oldName, canonical] of Object.entries(aliases)) {
+      expect(aliasesHelp.stdout).toContain(`dw ${oldName}`);
+      expect(aliasesHelp.stdout).toContain(`-> dw ${canonical}`);
+    }
+
+    const mainHelp = await runCli(['--help']);
+    expect(mainHelp.code).toBe(0);
+    for (const row of [
+      'mac disk',
+      'mac large-files [PATH]',
+      'mac network',
+      'mac backup',
+      'mac startup',
+      'backup source [PATH]',
+      'backup verify ARCHIVE.tar.gz',
+      'cleanup preview [PATH]',
+      'cleanup safe [PATH] [--yes]',
+      'backup recovery-plan [PATH]',
+      'data backup SOURCE [OPTIONS]',
+      'data verify ARCHIVE',
+      'data restore-drill ARCHIVE',
+      'node audit [PATH]',
+    ]) {
+      expect(mainHelp.stdout).toContain(row);
+    }
+    expect(mainHelp.stdout).not.toContain('  disk ');
+    expect(mainHelp.stdout).not.toContain('  cleanup-safe');
+    expect(mainHelp.stdout).not.toContain('  data-backup');
+    expect(mainHelp.stdout).not.toContain('  node-audit');
   }, 60_000);
 });

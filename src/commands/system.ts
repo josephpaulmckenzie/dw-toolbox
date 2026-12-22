@@ -201,7 +201,7 @@ export async function snapshotCommand(project: string): Promise<number> {
 }
 /** Check archive readability and verify its adjacent SHA-256 sidecar when present. */
 export async function backupVerifyCommand(file: string): Promise<number> {
-  if (!file || !(await present(file))) throw new Error('Usage: dw backup-verify ARCHIVE.tar.gz');
+  if (!file || !(await present(file))) throw new Error('Usage: dw backup verify ARCHIVE.tar.gz');
   process.stdout.write('Archive integrity:\n');
   await commandOutput('tar', ['-tzf', file]);
   process.stdout.write('[OK] gzip/tar index is readable\n');

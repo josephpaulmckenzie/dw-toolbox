@@ -64,13 +64,19 @@ import {
 } from './commands/aws.js';
 
 /**
- * Phase 1 namespaces: canonical two-word families. Members are the second
- * token; `dw git status` is the canonical spelling of the old `dw status`.
+ * Phase 1 + Phase 2 namespaces: canonical two-word families. Members are
+ * the second token; `dw git status` is the canonical spelling of the old
+ * `dw status`, and `dw mac disk` of the old `dw disk`.
  */
 const families: Readonly<Record<string, readonly string[]>> = {
   git: ['status', 'check', 'recovery', 'sync', 'release-check'],
   project: ['snapshot', 'test', 'preflight', 'verify', 'config-check', 'report'],
   test: ['self', 'integration', 'hardening'],
+  backup: ['source', 'verify', 'recovery-plan'],
+  data: ['backup', 'verify', 'restore-drill'],
+  cleanup: ['preview', 'safe'],
+  mac: ['disk', 'large-files', 'network', 'backup', 'startup'],
+  node: ['audit'],
 };
 
 /**
@@ -93,6 +99,20 @@ const legacyAliases: Readonly<Record<string, string>> = {
   'self-test': 'test self',
   'integration-test': 'test integration',
   'hardening-test': 'test hardening',
+  backup: 'backup source',
+  'backup-verify': 'backup verify',
+  'recovery-plan': 'backup recovery-plan',
+  'data-backup': 'data backup',
+  'data-verify': 'data verify',
+  'data-restore-drill': 'data restore-drill',
+  'cleanup-preview': 'cleanup preview',
+  'cleanup-safe': 'cleanup safe',
+  disk: 'mac disk',
+  'large-files': 'mac large-files',
+  network: 'mac network',
+  'mac-backup': 'mac backup',
+  'mac-startup': 'mac startup',
+  'node-audit': 'node audit',
 };
 
 interface Invocation {
@@ -111,11 +131,28 @@ interface Invocation {
  * `project test`, so it resolves by the next token: `self`,
  * `integration`, or `hardening` select the test family, `--help`/`-h`
  * prints family help, and anything else (a path, flags, or nothing)
- * is the `project test` alias exactly as before.
+ * is the `project test` alias exactly as before. The `backup` head
+ * collides the same way with the old `dw backup [PATH]` alias for
+ * `backup source`: `source`, `verify`, or `recovery-plan` select the
+ * backup family, `--help`/`-h` prints family help, and anything else
+ * (a path or nothing) is the `backup source` alias exactly as before.
+ * The `data`, `cleanup`, `mac`, and `node` heads have no legacy bare
+ * form, so alone they print family help like `git`/`project`.
  */
 function resolveInvocation(argv: string[]): Invocation {
   const [rawCommand, ...rest] = argv;
   if (!rawCommand) return { args: [] };
+
+  if (rawCommand === 'backup') {
+    const member = rest[0];
+    if (member && families.backup!.includes(member)) {
+      return { command: `backup ${member}`, args: rest.slice(1) };
+    }
+    if (member === '--help' || member === '-h') {
+      return { command: 'backup', args: rest, familyHelp: 'backup' };
+    }
+    return { command: 'backup source', args: rest };
+  }
 
   if (rawCommand === 'test') {
     const member = rest[0];
@@ -173,16 +210,16 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   sonic: () => sonicCommand(args),
   master: () => masterCommand(args),
   'project snapshot': () => snapshotCommand(projectArgument()),
-  'backup-verify': () => backupVerifyCommand(args[0] ?? ''),
-  'cleanup-preview': () => cleanupPreview(projectArgument()),
-  'cleanup-safe': () => cleanupSafe(projectArgument(), args.includes('--yes') ? true : undefined),
-  'node-audit': () => nodeAudit(projectArgument()),
+  'backup verify': () => backupVerifyCommand(args[0] ?? ''),
+  'cleanup preview': () => cleanupPreview(projectArgument()),
+  'cleanup safe': () => cleanupSafe(projectArgument(), args.includes('--yes') ? true : undefined),
+  'node audit': () => nodeAudit(projectArgument()),
   playwright: () => playwrightInfo(projectArgument()),
-  'mac-backup': () => macBackup(),
-  'mac-startup': () => macStartup(),
-  network: () => networkInfo(),
-  disk: () => diskInfo(),
-  'large-files': () => largeFiles(args[0] ?? ''),
+  'mac backup': () => macBackup(),
+  'mac startup': () => macStartup(),
+  'mac network': () => networkInfo(),
+  'mac disk': () => diskInfo(),
+  'mac large-files': () => largeFiles(args[0] ?? ''),
   docker: () => dockerInfo(),
   'pi-health': () => piHealth(args[0] ?? ''),
 
@@ -198,13 +235,13 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   'aws-backup-inventory': () => awsBackupInventory(args[0]),
   'aws-recovery-inventory': () => awsRecoveryInventory(args[0]),
 
-  backup: () => sourceBackup(projectArgument()),
-  'data-backup': () => dataBackup(args[0] ?? '', args.slice(1)),
-  'data-verify': () => dataVerify(args[0] ?? ''),
-  'data-restore-drill': () => dataRestoreDrill(args[0] ?? ''),
+  'backup source': () => sourceBackup(projectArgument()),
+  'data backup': () => dataBackup(args[0] ?? '', args.slice(1)),
+  'data verify': () => dataVerify(args[0] ?? ''),
+  'data restore-drill': () => dataRestoreDrill(args[0] ?? ''),
 
   'project report': () => jsonReport(projectArgument()),
-  'recovery-plan': () => recoveryPlan(projectArgument()),
+  'backup recovery-plan': () => recoveryPlan(projectArgument()),
   'project verify': () => verifyCommand(args),
   deploy: () => deployCommand(args),
   novnc: () => noVncCommand(args),
@@ -247,28 +284,28 @@ const helpRows = [
   ['aws-changeset NAME [REGION]', 'Inspect change set; never execute it'],
   ['aws-recovery-inventory [REGION]', 'Inspect recovery capabilities'],
   ['aws-dynamodb-backup TABLE [REGION]', 'Create a backup after interactive confirmation'],
-  ['disk', 'Show filesystem capacity and selected cache sizes'],
-  ['large-files [PATH]', 'Find large files; never deletes'],
-  ['network', 'Run DNS and connectivity diagnostics'],
+  ['mac disk', 'Show filesystem capacity and selected cache sizes'],
+  ['mac large-files [PATH]', 'Find large files; never deletes'],
+  ['mac network', 'Run DNS and connectivity diagnostics'],
   ['docker', 'Inspect Docker and Colima status'],
   ['novnc ACTION', 'Manage the separate local noVNC desktop lab'],
   ['mcp ACTION', 'Manage MCP server, tunnel, and logs'],
-  ['mac-backup', 'Inspect Time Machine status and destinations'],
-  ['mac-startup', 'Inspect login items and LaunchAgents'],
+  ['mac backup', 'Inspect Time Machine status and destinations'],
+  ['mac startup', 'Inspect login items and LaunchAgents'],
   ['pi-health USER@HOST', 'Inspect Raspberry Pi over SSH'],
   ['tardis [--quiet] | back', 'Materialize the Cyberman setup: status board + Angel time travel'],
   ['cyberman [status|open|upgrade]', 'Cyberman device control: board, open, upgrade'],
-  ['backup [PATH]', 'Create a source archive'],
-  ['backup-verify ARCHIVE.tar.gz', 'Verify archive readability and checksum'],
+  ['backup source [PATH]', 'Create a source archive'],
+  ['backup verify ARCHIVE.tar.gz', 'Verify archive readability and checksum'],
   ['angel snapshot|list|verify', "Weeping Angel backup snapshots — don't blink"],
-  ['cleanup-preview [PATH]', 'Preview eligible cache cleanup targets'],
-  ['cleanup-safe [PATH] [--yes]', 'Remove allowlisted caches after confirmation'],
+  ['cleanup preview [PATH]', 'Preview eligible cache cleanup targets'],
+  ['cleanup safe [PATH] [--yes]', 'Remove allowlisted caches after confirmation'],
   ['dalek scan|exterminate', 'Exterminate junk: scan reclaimable space, trash selected categories'],
-  ['recovery-plan [PATH]', 'Write a recovery-readiness report'],
-  ['data-backup SOURCE [OPTIONS]', 'Create an encrypted local archive'],
-  ['data-verify ARCHIVE', 'Verify encrypted archive and checksum'],
-  ['data-restore-drill ARCHIVE', 'Restore into an isolated directory'],
-  ['node-audit [PATH]', 'Inspect Node/npm versions and dependency health'],
+  ['backup recovery-plan [PATH]', 'Write a recovery-readiness report'],
+  ['data backup SOURCE [OPTIONS]', 'Create an encrypted local archive'],
+  ['data verify ARCHIVE', 'Verify encrypted archive and checksum'],
+  ['data restore-drill ARCHIVE', 'Restore into an isolated directory'],
+  ['node audit [PATH]', 'Inspect Node/npm versions and dependency health'],
   ['playwright [PATH]', 'Inspect Playwright and browser setup'],
   ['project report [PATH]', 'Write a private JSON diagnostic report'],
   ['test self', 'Validate source or packaged CLI installation'],
@@ -320,14 +357,14 @@ function usage(): void {
     [
       'MAC & SYSTEM',
       [
-        'disk',
-        'large-files',
-        'network',
+        'mac disk',
+        'mac large-files',
+        'mac network',
         'docker',
         'novnc',
         'mcp',
-        'mac-backup',
-        'mac-startup',
+        'mac backup',
+        'mac startup',
         'pi-health',
         'tardis',
         'cyberman',
@@ -336,22 +373,22 @@ function usage(): void {
     [
       'BACKUP & RECOVERY',
       [
-        'backup',
-        'backup-verify',
+        'backup source',
+        'backup verify',
         'angel',
-        'cleanup-preview',
-        'cleanup-safe',
+        'cleanup preview',
+        'cleanup safe',
         'dalek',
-        'recovery-plan',
-        'data-backup',
-        'data-verify',
-        'data-restore-drill',
+        'backup recovery-plan',
+        'data backup',
+        'data verify',
+        'data restore-drill',
       ],
     ],
     [
       'DIAGNOSTICS & TESTS',
       [
-        'node-audit',
+        'node audit',
         'playwright',
         'project report',
         'test self',
@@ -368,7 +405,7 @@ function usage(): void {
     'Usage: dw COMMAND [ARGUMENTS]',
     '       dw help [COMMAND]',
     '       dw COMMAND --help',
-    '       dw git|project|test --help   (command families)',
+    '       dw git|project|test|backup|data|cleanup|mac|node --help   (command families)',
     '',
     'Project path resolution: explicit PATH, then CV_PROJECT_DIR, then current directory.',
     'Use -h or --help for command-specific usage.',
@@ -494,26 +531,31 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Usage: dw aws-dynamodb-backup TABLE_NAME [REGION]',
     'Creates an on-demand DynamoDB backup after interactive confirmation. Verify the AWS account, region, table, and potential backup cost before approving.',
   ],
-  'cleanup-preview': [
-    'Usage: dw cleanup-preview [PROJECT_PATH]',
+  'cleanup preview': [
+    'Usage: dw cleanup preview [PROJECT_PATH]',
     'Previews only the allowlisted Python cache directories eligible for cleanup. Removes nothing.',
+    'Alias: dw cleanup-preview (permanent).',
   ],
-  'cleanup-safe': [
-    'Usage: dw cleanup-safe [PROJECT_PATH] [--yes]',
+  'cleanup safe': [
+    'Usage: dw cleanup safe [PROJECT_PATH] [--yes]',
     'Removes only allowlisted __pycache__, .pytest_cache, and .mypy_cache directories. Without --yes, asks for confirmation. Never targets project data, uploads, .tmp, node_modules, or dist.',
+    'Alias: dw cleanup-safe (permanent).',
   ],
-  'data-backup': [
-    'Usage: dw data-backup SOURCE_DIRECTORY [--output DIRECTORY] [--recipient AGE_RECIPIENT | --gpg]',
+  'data backup': [
+    'Usage: dw data backup SOURCE_DIRECTORY [--output DIRECTORY] [--recipient AGE_RECIPIENT | --gpg]',
     'Creates an encrypted archive using age or GPG. Exactly one encryption mode is required. The destination must be outside the source directory.',
-    'Example: dw data-backup ./data --recipient age1... --output ~/Backups',
+    'Example: dw data backup ./data --recipient age1... --output ~/Backups',
+    'Alias: dw data-backup (permanent).',
   ],
-  'data-verify': [
-    'Usage: dw data-verify ENCRYPTED_ARCHIVE.age|.gpg',
+  'data verify': [
+    'Usage: dw data verify ENCRYPTED_ARCHIVE.age|.gpg',
     'Checks an adjacent checksum when present, tests decryption, and validates tar readability. Does not restore data.',
+    'Alias: dw data-verify (permanent).',
   ],
-  'data-restore-drill': [
-    'Usage: dw data-restore-drill ENCRYPTED_ARCHIVE.age|.gpg',
+  'data restore-drill': [
+    'Usage: dw data restore-drill ENCRYPTED_ARCHIVE.age|.gpg',
     'Decrypts and extracts an archive into a new isolated directory under ~/Restore-Drills. Rejects unsafe archive paths and does not overwrite the live project.',
+    'Alias: dw data-restore-drill (permanent).',
   ],
   'integration-audit': [
     'Usage: dw integration-audit [--require-docker] [--require-aws] [--restore-archive FILE]',
@@ -572,20 +614,23 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Inspects DynamoDB point-in-time recovery windows, AWS Backup vault recovery points, and S3 bucket versioning.',
     'REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Read-only inventory.',
   ],
-  disk: [
-    'Usage: dw disk',
+  'mac disk': [
+    'Usage: dw mac disk',
     'Reports filesystem capacity and selected local cache-directory sizes to help identify storage pressure.',
     'Read-only; does not delete or modify files.',
+    'Alias: dw disk (permanent).',
   ],
-  'large-files': [
-    'Usage: dw large-files [ROOT_DIRECTORY]',
+  'mac large-files': [
+    'Usage: dw mac large-files [ROOT_DIRECTORY]',
     'Finds regular files larger than 100 MB below ROOT_DIRECTORY and reports sizes for up to 30 matches.',
     'ROOT_DIRECTORY defaults to the user home directory. Read-only.',
+    'Alias: dw large-files (permanent).',
   ],
-  network: [
-    'Usage: dw network',
+  'mac network': [
+    'Usage: dw mac network',
     'Runs local DNS and network connectivity diagnostics and prints relevant macOS network configuration.',
     'Diagnostic only; it does not change network settings.',
+    'Alias: dw network (permanent).',
   ],
   docker: [
     'Usage: dw docker',
@@ -602,40 +647,46 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Controls the local MCP server and tunnel using installed ~/bin/cv-mcp and ~/bin/cv-mcp-stop helpers.',
     'status is read-only. start, stop, and restart launch or terminate local processes and may open or close Terminal log tabs.',
   ],
-  'mac-backup': [
-    'Usage: dw mac-backup',
+  'mac backup': [
+    'Usage: dw mac backup',
     'Inspects macOS Time Machine backup status, configured destinations, and available backup information.',
     'Read-only; does not start, stop, or delete backups.',
+    'Alias: dw mac-backup (permanent).',
   ],
-  'mac-startup': [
-    'Usage: dw mac-startup',
+  'mac startup': [
+    'Usage: dw mac startup',
     'Inventories macOS login items and LaunchAgents relevant to startup behavior.',
     'Read-only; does not enable, disable, load, unload, or remove startup items.',
+    'Alias: dw mac-startup (permanent).',
   ],
   'pi-health': [
     'Usage: dw pi-health USER@HOST',
     'Connects over SSH in batch mode with an eight-second connection timeout and reports OS, uptime/load, disk, memory, Motion service/journal, Tailscale status, and camera device nodes.',
     'Requires SSH access and configured key-based authentication. Inspection only; does not restart services or change the Pi.',
   ],
-  backup: [
-    'Usage: dw backup [PROJECT_PATH]',
+  'backup source': [
+    'Usage: dw backup source [PROJECT_PATH]',
     'Creates a timestamped source archive for the selected project, excluding dependency/build/cache directories and common credential files.',
     'PROJECT_PATH defaults to CV_PROJECT_DIR, then the current directory. Protect the resulting archive as project data.',
+    'Alias: dw backup [PROJECT_PATH] (permanent). Note dw backup source|verify|recovery-plan are the backup family; dw backup --help shows that family.',
   ],
-  'backup-verify': [
-    'Usage: dw backup-verify ARCHIVE.tar.gz',
+  'backup verify': [
+    'Usage: dw backup verify ARCHIVE.tar.gz',
     'Checks that the source archive is readable and validates its checksum sidecar when present.',
     'Read-only verification; does not extract or overwrite files.',
+    'Alias: dw backup-verify (permanent).',
   ],
-  'recovery-plan': [
-    'Usage: dw recovery-plan [PROJECT_PATH]',
+  'backup recovery-plan': [
+    'Usage: dw backup recovery-plan [PROJECT_PATH]',
     'Writes a private recovery-readiness report covering local project/Git state and available recovery context.',
     'Does not read .env contents, secret values, catalog records, or database items. Does not create backups or modify cloud resources.',
+    'Alias: dw recovery-plan (permanent).',
   ],
-  'node-audit': [
-    'Usage: dw node-audit [PROJECT_PATH]',
+  'node audit': [
+    'Usage: dw node audit [PROJECT_PATH]',
     'Reports Node.js/npm versions, installed top-level dependency health, and the production dependency audit.',
     'Runs npm ls and npm audit --omit=dev. Does not update dependencies or rewrite lockfiles.',
+    'Alias: dw node-audit (permanent).',
   ],
   playwright: [
     'Usage: dw playwright [PROJECT_PATH]',
@@ -716,7 +767,13 @@ function printFamilyHelp(head: string): void {
     if (row) lines.push(`  dw ${row[0].padEnd(30)} ${row[1]}`);
   }
   lines.push('');
-  if (head === 'test') {
+  if (head === 'backup') {
+    lines.push(
+      'Note: dw backup [PATH] is the permanent alias for dw backup source [PATH]',
+      '(create a source archive); dw backup --help shows this family instead.',
+      'For backup source help: dw backup source --help.',
+    );
+  } else if (head === 'test') {
     lines.push(
       'Note: dw test [PATH] is the permanent alias for dw project test [PATH]',
       '(run the project checks); dw test --help shows this family instead.',
