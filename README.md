@@ -84,7 +84,7 @@ it with `ln -sf "$PWD/dist/cli.js" ~/bin/dw` if it ever goes missing.
 that global developer link with `npm unlink -g dw-toolbox`. The legacy Bash
 launcher is preserved separately as `~/bin/cv-bash`.
 
-Packed installs contain the compiled runtime and operator documentation, not the TypeScript source or test suite. The `prepack` hook rebuilds `dist`; packaged `dw test self` validates all 58 command help routes. Focused integration and hardening test commands remain source-checkout-only.
+Packed installs contain the compiled runtime and operator documentation, not the TypeScript source or test suite. The `prepack` hook rebuilds `dist`; packaged `dw test self` validates all 60 command help routes. Focused integration and hardening test commands remain source-checkout-only.
 
 Use `dw` for the TypeScript CLI. Use `cv-bash` only when comparing against or temporarily falling back to the preserved Bash implementation.
 
@@ -111,6 +111,50 @@ enable Master scheduler jobs chosen from the allowlist (delegated to
 change nothing. Companion never commits, pushes, or enables a
 schedule by itself. It sits after the Master in help: Doctor
 diagnoses, sonic fixes, Master schedules, companion onboards.
+
+### Keeping current: `dw update`
+
+```sh
+dw update          # pull, install, build, self-test this checkout
+dw update --check  # fetch and report behind/ahead only
+```
+
+`dw update` self-updates the dw-toolbox checkout the running `dw`
+lives in: it resolves the realpath of the running CLI (the `~/bin/dw`
+symlink points into the checkout), verifies `package.json` says
+`dw-toolbox` and the folder is a git worktree top level, and refuses
+a dirty worktree with the change count (exit 1 — it never stashes,
+forces, or commits for you). On a clean tree behind its upstream it
+runs `git pull --rebase`, `npm ci --ignore-scripts`, `npm run build`,
+and `dw test self` on the new build, printing version and commit
+before and after; already current skips the rest. `--check` only
+fetches and reports behind/ahead. A packaged install cannot update
+itself and gets a clear error. It sits after companion in help:
+onboards, then self-updates.
+
+### Cutting a release: `dw release`
+
+```sh
+dw release          # dry-run plan: 1.0.0 -> 1.0.1, tag v1.0.1, steps, blockers
+dw release minor    # dry-run plan for a minor bump (major works too)
+dw release --yes    # do it for real (terminal + typed confirmation)
+```
+
+`dw release` cuts a release of this checkout (located like
+`dw update`). Dry-run is the default: it prints the plan — current
+version -> next (patch unless `minor`/`major` is named), tag
+`vX.Y.Z`, every step, and any blockers — and changes nothing: no
+fetch, bump, commit, tag, or push. `--yes` does it for real and
+only in a terminal, after you type the exact next version (or its
+`v`-prefixed tag, or `RELEASE`); it refuses a dirty worktree,
+detached HEAD, missing upstream, a branch behind or diverged from
+its upstream (checked after a fresh fetch), and an existing tag,
+local or on the remote. Steps: bump `package.json` (and the
+`package-lock.json` root version fields), `npm run check`, commit
+`Release vX.Y.Z`, annotated tag, then push branch + tag together —
+never force. A mid-way failure reports the exact state and the
+recovery commands; nothing is rolled back automatically. It sits
+after update in help: onboards, self-updates, releases.
 
 ## Usage
 
@@ -145,16 +189,16 @@ Some commands own their own option parser and provide more detailed help than th
 
 The Doctor Who naming is not just decoration — each enemy has a job:
 
-| Who                   | Job                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **The Doctor**        | The boss — everything goes through him. `dw doctor` with no path runs the prerequisite check, then conducts the whole roster as one checkup: Cyberman systems answering, Dalek reclaimable junk, latest Angel snapshot and its age, Whisper sweep of the current repo, and a verdict. `dw doctor --all` adds a cross-repo summary of every git repo in `~/Documents/Code` (`DW_SONIC_CODE_ROOT` overrides, same convention as sonic): branch, dirty count, behind/ahead upstream, no-remote/no-upstream/detached flags, and a totals line; the verdict logic is unchanged. `dw doctor [PATH]` is the original prerequisite check, unchanged. No portrait — he's the boss, not an enemy.                                                                                                                                                                                                                                                                                                                             |
-| **Sonic screwdriver** | Point-and-buzz. `dw sonic scan [SCOPE]` is read-only numbered findings across git/aws/system/backup/diagnostics (or one repo); `dw sonic fix [N\|SCOPE]` re-scans and walks findings with a per-item yes, delegating to existing safe actions only (git sync, angel snapshot, dalek exterminate dry-run-first, cyberman upgrade); `dw sonic <target>` diagnoses one repo/angel/dalek/cyberman/tardis/whisper/doctor/lan and offers its fixes on the spot; the system category carries one aggregated LAN drift/not-answering finding when `dw lan check` is not clean (point-only, never auto-fixed). Never auto-fixes secrets, cloud changes, dirty-worktree commits, force-push, merge, or permanent delete; mutating fixes need a terminal yes. Sits right after the Doctor in help: he diagnoses, sonic acts. Portrait in help only.                                                                                                                                                                            |
-| **The Master**        | Scheduler — always watching, always scheming; the drums are a heartbeat schedule. `dw master list` shows the allowlisted jobs (`angel-snapshot` weekly, `dalek-scan`, `whisper-scan`, `doctor-checkup`, `sonic-scan`), schedules, enabled state, and last run/result. `dw master enable <job> [--daily HH:MM\|--weekly DAY HH:MM\|--every Nh]` writes a LaunchAgent plist and bootstraps it, printing exactly what will run and when; `disable` boots it out and removes the plist; `run <job>` executes now; `log [job]` tails history. Nothing is enabled by default or by the installer, there are no arbitrary commands, and no git sync/push is ever scheduled. `angel-snapshot` is the only scheduled mutating job and keeps its Whisper secret pre-scan: scheduled snapshots abort if the source whispers unless enabled with `--force-secrets` explicitly. `dalek-scan` is report-only on schedule. Sits right after sonic in help: Doctor diagnoses, sonic fixes, Master schedules. Portrait in help only. |
-| **Cybermen**          | Device control. `dw cyberman` prints DELETE. DELETE. and lands a status board for the Cyberman systems — Command Center and CybermanMac agent on the Mac, the Moto G CybermanWatch phone API, the iPhone 7 CybermanServer; `dw cyberman open` opens the Command Center dashboard, and `dw cyberman upgrade` runs `~/bin/cc-update` (the one mutating roster subcommand). The Cybermen themselves live in separate Cyberman apps — CybermanWatch (Apple Watch ↔ Moto G bridge), Cyberman Command Center (Mac dashboard), and CybermanServer (jailbroken iPhone 7 home server). `dw git sync` also runs `cc-update` as part of its fetch → rebase → update → push sequence.                                                                                                                                                                                                                                                                                                                                           |
-| **Dalek**             | Cleanup. `dw dalek scan` finds reclaimable junk (Desktop screenshots, old Downloads installers/archives, duplicates, caches); `dw dalek exterminate` moves selected categories to the Trash. Dry-run by default — nothing moves without `--yes`, and nothing is ever permanently deleted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| **Weeping Angels**    | Backups. `dw angel snapshot` runs a Whisper secret pre-scan first (warns with the count and requires an explicit yes if the source whispers; non-interactive runs abort unless `--force-secrets`), then captures a timestamped, checksummed archive so files don't disappear when you blink; `dw angel list` / `verify` check them, and `restore` is dry-run only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| **Whisper Men**       | Secret scanning. `dw whisper scan` hunts leaked tokens and passwords in a tree and whispers back where they are — file, line, and type only. Secret values are never printed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| **The TARDIS**        | Materialization + time travel. `dw tardis` fades the police box in with a synthesized wheeze-and-groan, then lands a status board for the whole Cyberman setup (Command Center and CybermanMac agent on the Mac, Moto G phone API, iPhone 7 server). `dw tardis back` travels to a Weeping Angel snapshot with dry-run restore instructions.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Who                   | Job                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **The Doctor**        | The boss — everything goes through him. `dw doctor` with no path runs the prerequisite check, then conducts the whole roster as one checkup: Cyberman systems answering, Dalek reclaimable junk, latest Angel snapshot and its age, Whisper sweep of the current repo, and a verdict. `dw doctor --all` adds a cross-repo summary of every git repo in `~/Documents/Code` (`DW_SONIC_CODE_ROOT` overrides, same convention as sonic): branch, dirty count, behind/ahead upstream, no-remote/no-upstream/detached flags, and a totals line; the verdict logic is unchanged. `dw doctor [PATH]` is the original prerequisite check, unchanged. No portrait — he's the boss, not an enemy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| **Sonic screwdriver** | Point-and-buzz. `dw sonic scan [SCOPE]` is read-only numbered findings across git/aws/system/backup/diagnostics (or one repo); `dw sonic fix [N\|SCOPE]` re-scans and walks findings with a per-item yes, delegating to existing safe actions only (git sync, angel snapshot, dalek exterminate dry-run-first, cyberman upgrade); `dw sonic <target>` diagnoses one repo/angel/dalek/cyberman/tardis/whisper/doctor/lan and offers its fixes on the spot; the system category carries one aggregated LAN drift/not-answering finding when `dw lan check` is not clean (point-only, never auto-fixed). A dirty-repo finding offers a guided commit (changed files, Whisper pre-check with allowlist respected, your typed message, git add -A + commit, separate push yes to the current branch's upstream only; non-TTY prints exact commands). Never auto-fixes secrets, cloud changes, force-push, merge, or permanent delete; mutating fixes need a terminal yes. Sits right after the Doctor in help: he diagnoses, sonic acts. Portrait in help only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| **The Master**        | Scheduler — always watching, always scheming; the drums are a heartbeat schedule. `dw master list` shows the allowlisted jobs (`angel-snapshot` weekly, `dalek-scan`, `whisper-scan`, `doctor-checkup`, `sonic-scan`), schedules, enabled state, and last run/result. `dw master enable <job> [--daily HH:MM\|--weekly DAY HH:MM\|--every Nh]` writes a LaunchAgent plist and bootstraps it, printing exactly what will run and when; `disable` boots it out and removes the plist; `run <job>` executes now; `log [job]` tails history. Nothing is enabled by default or by the installer, there are no arbitrary commands, and no git sync/push is ever scheduled. `angel-snapshot` is the only scheduled mutating job and keeps its Whisper secret pre-scan: scheduled snapshots abort if the source whispers unless enabled with `--force-secrets` explicitly. `dalek-scan` is report-only on schedule. `dw master notify on\|off\|status [--endpoint URL]` (plus `notify test`) is opt-in and OFF by default: scheduled runs with findings / a non-clean result POST a JSON summary `{job, verdict, counts, exitCode, summary, timestamp}` to the explicitly configured endpoint; clean and manual runs send nothing. There is no default or guessed phone endpoint — the CybermanWatch phone API has no notify route yet, so a phone-side endpoint is still needed for real watch delivery. The token comes only from `DW_NOTIFY_TOKEN` (Bearer; never stored, logged, or printed), TLS verification is on by default (the pinned self-signed phone certificate needs explicit `DW_NOTIFY_INSECURE=1`, warned in status), the POST times out at 5s, and a missing endpoint/token or failed POST appends the payload to `~/Library/Logs/dw-toolbox/master-notify.jsonl` and logs a line — notify failure never fails the job. Sits right after sonic in help: Doctor diagnoses, sonic fixes, Master schedules. Portrait in help only. |
+| **Cybermen**          | Device control. `dw cyberman` prints DELETE. DELETE. and lands a status board for the Cyberman systems — Command Center and CybermanMac agent on the Mac, the Moto G CybermanWatch phone API, the iPhone 7 CybermanServer; `dw cyberman open` opens the Command Center dashboard, and `dw cyberman upgrade` runs `~/bin/cc-update` (the one mutating roster subcommand). The Cybermen themselves live in separate Cyberman apps — CybermanWatch (Apple Watch ↔ Moto G bridge), Cyberman Command Center (Mac dashboard), and CybermanServer (jailbroken iPhone 7 home server). `dw git sync` also runs `cc-update` as part of its fetch → rebase → update → push sequence.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| **Dalek**             | Cleanup. `dw dalek scan` finds reclaimable junk (Desktop screenshots, old Downloads installers/archives, duplicates, caches); `dw dalek exterminate` moves selected categories to the Trash. Dry-run by default — nothing moves without `--yes`, and nothing is ever permanently deleted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| **Weeping Angels**    | Backups. `dw angel snapshot` runs a Whisper secret pre-scan first (warns with the count and requires an explicit yes if the source whispers; non-interactive runs abort unless `--force-secrets`), then captures a timestamped, checksummed archive so files don't disappear when you blink; `dw angel list` / `verify` check them, `restore` is dry-run only, and `dw angel prune [--keep N] [--yes]` keeps the newest N snapshots (default 4) and moves older archive+manifest pairs to the Trash — dry-run by default, never permanent delete, never the newest.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **Whisper Men**       | Secret scanning. `dw whisper scan` hunts leaked tokens and passwords in a tree and whispers back where they are — file, line, and type only. Secret values are never printed. Known false positives go on the allowlist (`dw whisper allow <file:line> [--reason TEXT]`, `dw whisper allowed`, `dw whisper disallow <file:line                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | path>`): a line allowance stores only that line's sha256, so a changed line alerts again as stale; a path-only allowance covers the whole file (broader, warned). Doctor, sonic, the Angel pre-scan, and the Master whisper-scan job use effective (post-allowlist) findings with the suppressed count reported. |
+| **The TARDIS**        | Materialization + time travel. `dw tardis` fades the police box in with a synthesized wheeze-and-groan, then lands a status board for the whole Cyberman setup (Command Center and CybermanMac agent on the Mac, Moto G phone API, iPhone 7 server). `dw tardis back` travels to a Weeping Angel snapshot with dry-run restore instructions.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 Phase 1 namespaces (2026-12-21) group the plain functional commands
 into two-word families — `dw git …` (status, check, recovery, sync,
@@ -179,7 +223,7 @@ the test family and `dw test --help` shows that family; likewise
 are the backup family and `dw backup --help` shows that family. Roster
 aliases work too: `dw daleks`, `dw angels`, `dw whisperman`,
 `dw whispermen`, and `dw cybermen` route to the canonical commands
-(aliases don't inflate the 58 canonical leaf-command count). Roster portraits show in
+(aliases don't inflate the 60 canonical leaf-command count). Roster portraits show in
 help only (`dw dalek --help`, `dw cyberman --help`, …); command
 execution runs without art. `--quiet` / `--no-animation` are still
 accepted. The TARDIS materialization is the exception — that
@@ -187,25 +231,27 @@ animation is the command itself.
 
 ### Project and Git
 
-| Command                                | Purpose                                                         |
-| -------------------------------------- | --------------------------------------------------------------- |
-| git status [PROJECT_PATH]              | Branch, commit, worktree status, and recent history             |
-| doctor [PROJECT_PATH] [--all]          | The Doctor: prerequisites; no path roster, --all cross-repo     |
-| sonic scan\|fix\|<target>              | Sonic screwdriver: numbered findings, fix with a yes each       |
-| master list\|enable\|disable\|run\|log | The Master: scheduler — roster jobs on LaunchAgent schedules    |
-| companion [--dry-run]                  | First-run onboarding: checks, host exports, Master jobs, pins   |
-| completion zsh\|bash\|install          | Shell completion scripts; install writes zsh completion         |
-| project snapshot [PROJECT_PATH]        | Private diagnostic snapshot                                     |
-| project preflight [PROJECT_PATH]       | Project readiness and required tooling                          |
-| project test [PROJECT_PATH]            | Run supported project verification scripts                      |
-| git release-check [PROJECT_PATH]       | Release readiness and Git state                                 |
-| git sync [PROJECT_PATH]                | Fetch origin, rebase onto origin/main, run cc-update, then push |
-| git check [PROJECT_PATH]               | Git state and whitespace errors                                 |
-| git recovery [PROJECT_PATH]            | Read-only recovery inspection                                   |
-| project config-check [PROJECT_PATH]    | Configuration inventory                                         |
-| vault-integrity [PROJECT_PATH]         | Local project metadata/integrity prerequisites                  |
-| project verify [OPTIONS]               | Pinned Linux verification workflow                              |
-| deploy [OPTIONS]                       | Handoff to cv-deploy inside the configured deployment container |
+| Command                               | Purpose                                                             |
+| ------------------------------------- | ------------------------------------------------------------------- |
+| git status [PROJECT_PATH]             | Branch, commit, worktree status, and recent history                 |
+| doctor [PROJECT_PATH] [--all]         | The Doctor: prerequisites; no path roster, --all cross-repo         |
+| sonic scan\|fix\|<target>             | Sonic screwdriver: numbered findings, fix with a yes each           |
+| master list\|enable\|disable\|notify  | The Master: scheduler — roster jobs on LaunchAgent schedules        |
+| companion [--dry-run]                 | First-run onboarding: checks, host exports, Master jobs, pins       |
+| update [--check]                      | Self-update this checkout: pull, install, build, test self          |
+| release [patch\|minor\|major] [--yes] | Cut a release: dry-run plan default; --yes bumps/checks/tags/pushes |
+| completion zsh\|bash\|install         | Shell completion scripts; install writes zsh completion             |
+| project snapshot [PROJECT_PATH]       | Private diagnostic snapshot                                         |
+| project preflight [PROJECT_PATH]      | Project readiness and required tooling                              |
+| project test [PROJECT_PATH]           | Run supported project verification scripts                          |
+| git release-check [PROJECT_PATH]      | Release readiness and Git state                                     |
+| git sync [PROJECT_PATH]               | Fetch origin, rebase onto origin/main, run cc-update, then push     |
+| git check [PROJECT_PATH]              | Git state and whitespace errors                                     |
+| git recovery [PROJECT_PATH]           | Read-only recovery inspection                                       |
+| project config-check [PROJECT_PATH]   | Configuration inventory                                             |
+| vault-integrity [PROJECT_PATH]        | Local project metadata/integrity prerequisites                      |
+| project verify [OPTIONS]              | Pinned Linux verification workflow                                  |
+| deploy [OPTIONS]                      | Handoff to cv-deploy inside the configured deployment container     |
 
 The git sync command refuses a missing repository, detached HEAD, dirty worktree, missing origin, or an in-progress Git operation. It does not abort a failed rebase and does not force-push. Resolve any failed rebase manually before retrying.
 
@@ -287,7 +333,11 @@ dw angel snapshot [PATH]
 dw angel list
 dw angel verify [NAME]
 dw angel restore [NAME]
+dw angel prune [--keep N] [--yes]
 dw whisper scan [PATH]
+dw whisper allow <file:line|path> [--reason TEXT]
+dw whisper allowed
+dw whisper disallow <file:line|path>
 dw tardis [--no-sound] [--no-animation] [--quiet]
 dw tardis back [NAME]
 dw cyberman [status] [--no-animation] [--quiet]
@@ -314,16 +364,41 @@ with a manifest recording file count, bytes, and SHA-256. It excludes
 history. `list` shows snapshots newest first. `verify` checks the latest (or
 named) snapshot's checksum and archive readability. `restore` is dry-run
 only: it prints the exact extract command into a new folder and never
-overwrites anything itself.
+overwrites anything itself. `prune` keeps the newest N snapshots
+(default 4; `--keep N`, N >= 1) and moves older archive+manifest pairs
+to the Trash — dry-run by default listing name/date/size, `--yes`
+actually trashes (never permanent delete), and the newest snapshot is
+never pruned. The snapshot directory resolves like `list`
+(`DW_ANGEL_DIR` overrides); the Trash is `~/.Trash` (`DW_TRASH_DIR`
+overrides).
 
 **Whisper Men** — `scan` searches `PATH` (default: current directory) for
 leaked Telegram bot tokens, AWS keys, GitHub/Slack/OpenAI-style tokens,
 private key headers, and generic token/password assignments. It reports
 file:line and secret type only — secret values are never printed. It skips
 `node_modules`, `.git`, `dist`, and basic `.gitignore` entries, and exits
-nonzero when findings exist. Note that scanning this repo itself flags the
-deliberately fake secrets in the Whisper test fixtures (and the occasional
-false positive); that is expected.
+nonzero when effective findings exist. Note that scanning this repo itself
+flags the deliberately fake secrets in the Whisper test fixtures (and the
+occasional false positive); that is expected until you allowlist them.
+
+`dw whisper allow <file:line> [--reason TEXT]` records a known false
+positive so scans stop alerting on it. A line allowance stores only the
+sha256 of that line's content — never the line or any secret value — so if
+the line changes, the finding alerts again, reported as a stale allowlist
+entry; review it, then re-run `allow` to renew. `dw whisper allow <path>`
+with no `:line` allows the whole file, present and future findings alike;
+that is broader, the command warns, and file:line is preferred. Never put
+a real secret in `--reason`. `dw whisper allowed` lists entries with their
+status (active, stale, whole file, file missing); `dw whisper disallow
+<file:line|path>` removes one. The allowlist lives in
+`~/Library/Application Support/dw-toolbox/whisper-allow.json` (mode 0600,
+atomic writes; `DW_WHISPER_ALLOW_CONFIG` overrides the path). Nothing is
+seeded automatically, and a corrupt config is an error, never silently
+ignored. Scans report how many findings were suppressed by the allowlist,
+and the exit code follows the effective findings — the Doctor checkup,
+sonic, the Angel snapshot pre-scan, and the Master `whisper-scan` job all
+use the same effective findings, so an allowed false positive stops crying
+wolf everywhere.
 
 **Cybermen** — `dw cyberman` (alias `dw cybermen`) prints DELETE.
 DELETE. and a status board for the Cyberman systems,
@@ -416,6 +491,12 @@ dw cyberman
 # Check a repo for leaked secrets before pushing it anywhere:
 dw whisper scan ~/Documents/Code/some-repo
 # Reports file:line and type only; clean tree exits 0.
+
+# Allow a known false positive (hash-bound to that exact line):
+dw whisper allow src/commands/special.ts:482 --reason "generic-secret false positive"
+dw whisper allowed
+# A changed line alerts again as stale; remove an entry with:
+# dw whisper disallow src/commands/special.ts:482
 ```
 
 ### Verification options
@@ -512,15 +593,16 @@ The audit does not start or stop MCP processes, start Colima, modify AWS resourc
 - **Data backups:** encryption with age or GPG is mandatory and the destination is external.
 - **Restore drills:** archive paths, traversal entries, links, and special files are rejected before extraction.
 - **Cleanup:** `cleanup safe` deletion is limited to named test-cache directories and requires confirmation. The Dalek only ever moves junk to the Trash (dry-run by default, `--yes` to act), never permanently deletes, and never touches `~/Documents/Code`, `~/Documents/Archive`, or the photo library.
-- **Snapshots:** Angel snapshots are additive archives with SHA-256 manifests; `angel restore` is dry-run only and never overwrites anything itself.
+- **Snapshots:** Angel snapshots are additive archives with SHA-256 manifests; `angel restore` is dry-run only and never overwrites anything itself. `angel prune` keeps the newest 4 by default (`--keep N`, N >= 1), is a dry run unless `--yes` is given, moves older archive+manifest pairs only to the Trash (never permanent delete), and never prunes the newest snapshot.
 - **Materialization:** `tardis` checks are read-only reachability probes with short timeouts — no tokens, no authenticated calls, nothing started or stopped. `tardis back` restore is dry-run only, same as `angel restore`.
-- **Master:** scheduling is opt-in per job by name; the installer enables nothing. Jobs are an allowlist (no arbitrary commands, no scheduled git sync/push, Dalek report-only). The one scheduled mutating job, `angel-snapshot`, keeps the Whisper secret pre-scan and aborts scheduled runs on findings unless `--force-secrets` was recorded at enable time. Config is mode 0600 under `~/Library/Application Support/dw-toolbox/`; logs under `~/Library/Logs/dw-toolbox/`.
+- **Master:** scheduling is opt-in per job by name; the installer enables nothing. Notify is opt-in and off by default, scheduled-findings-only, to an explicit endpoint only (no guessed phone endpoint; a phone-side notify route is still needed for watch delivery), token only from `DW_NOTIFY_TOKEN` and never stored/logged/printed, TLS verified unless `DW_NOTIFY_INSECURE=1` is set explicitly, 5s timeout, fallback file in the log dir, and notify failure never fails the job. Jobs are an allowlist (no arbitrary commands, no scheduled git sync/push, Dalek report-only). The one scheduled mutating job, `angel-snapshot`, keeps the Whisper secret pre-scan and aborts scheduled runs on findings unless `--force-secrets` was recorded at enable time. Config is mode 0600 under `~/Library/Application Support/dw-toolbox/`; logs under `~/Library/Logs/dw-toolbox/`.
 - **Companion:** onboarding is opt-in per item; non-TTY and `--dry-run` print the plan and change nothing. `~/.zprofile` edits are append-only and never duplicate or overwrite an existing export line; Master enables and LAN pins delegate to `dw master enable` / `dw lan expect`. Companion never commits, pushes, or schedules anything by itself.
-- **Sonic:** `sonic scan` is read-only (exit 1 when findings exist). `sonic fix` and point-and-buzz delegate to existing safe actions only, one terminal yes per item; non-TTY refuses to mutate. Secrets and cloud changes are never auto-fixed. Angel snapshots (sonic-triggered or direct) run a Whisper secret pre-scan first and require an explicit extra yes if the source whispers; non-interactive snapshots abort unless `--force-secrets` is given.
+- **Sonic:** `sonic scan` is read-only (exit 1 when findings exist). `sonic fix` and point-and-buzz delegate to existing safe actions only, one terminal yes per item; non-TTY refuses to mutate and, for a dirty repo, prints the exact guided-commit commands instead. Guided commit lists changed files, Whisper-checks the repo (effective findings; any finding aborts with locations), requires your typed commit message (empty aborts), runs `git add -A` + commit, then asks separately before pushing the current branch to its upstream (detached HEAD / no upstream refuses the push). Secrets and cloud changes are never auto-fixed. Angel snapshots (sonic-triggered or direct) run a Whisper secret pre-scan first and require an explicit extra yes if the source whispers; non-interactive snapshots abort unless `--force-secrets` is given.
 - **Cybermen:** `cyberman` status checks are the same read-only probes; `cyberman open` only opens the local dashboard URL. `cyberman upgrade` is mutating — it runs the installed `~/bin/cc-update` Command Center updater and nothing else.
 - **LAN:** `lan check`/`list` are read-only probes (TCP, bounded ping, ARP table reads; no tokens, nothing started or changed on any device). `lan expect` writes only the mode-0600 lan config. Drift is reported with evidence and hand-run pin/export updates, never auto-fixed — router reservations and private Wi-Fi MAC settings stay Joseph's to change.
-- **Secret scanning:** Whisper reports file:line and secret type only; values are never printed, logged, or included in reports.
+- **Secret scanning:** Whisper reports file:line and secret type only; values are never printed, logged, or included in reports. The allowlist (`dw whisper allow`) stores only a line's sha256 — never the line or a secret — in a mode-0600 config; a changed line re-alerts as stale, path-only allowances warn that they cover the whole file, and a corrupt allowlist config errors loudly instead of being ignored.
 - **Reports:** diagnostic reports use restrictive file permissions and avoid printing environment secret values.
+- **Release:** `dw release` is dry-run by default (plan + blockers, nothing changed). `--yes` needs a terminal and the typed exact version/tag/`RELEASE`, refuses dirty/detached/behind/diverged/existing-tag, bumps only the version fields, gates on the full `npm run check`, then commits, annotated-tags, and pushes branch + tag together — never force. Mid-way failures report state plus exact recovery commands; no automatic rollback.
 - **Git sync:** dirty trees, detached HEAD, missing upstream state, and in-progress operations stop the workflow. There is no force-push or automatic rebase abort. `git release-check` performs a read-only fetch when `origin` exists, which updates local remote-tracking refs.
 - **Deployment:** the Mac-side command hands off to the established container program. The container owns AWS identity, change-set review, approval, execution, and health checks.
 - **Dependencies:** audit and diagnostic commands do not silently upgrade packages or install missing tools. The `project test` command may run `npm ci --ignore-scripts` when `node_modules` is absent and a lockfile is present. `project verify` may start Colima, pull/build its verification image, and run checks in a container.
@@ -541,9 +623,12 @@ Review command output before approving any operation that changes data or remote
 | DW_TARDIS_SERVER_HOST    | iPhone 7 address for `dw tardis`/`dw cyberman` (default 192.168.1.82) |
 | DW_MASTER_CONFIG         | Master scheduler config path override                                 |
 | DW_MASTER_LOG_DIR        | Master scheduler log directory override                               |
+| DW_NOTIFY_TOKEN          | Master notify Bearer token (env only; never stored/logged/printed)    |
+| DW_NOTIFY_INSECURE       | `1` disables notify TLS verification (pinned self-signed endpoint)    |
 | DW_TARDIS_CC_HOST        | Command Center host for `dw tardis` (default 127.0.0.1)               |
 | DW_TARDIS_MAC_AGENT_HOST | CybermanMac agent host for `dw tardis` (default 127.0.0.1)            |
 | DW_LAN_CONFIG            | LAN pin config path override for `dw lan`                             |
+| DW_WHISPER_ALLOW_CONFIG  | Whisper allowlist config path override for `dw whisper`               |
 | AWS_PROFILE              | AWS CLI profile                                                       |
 | AWS_REGION               | Preferred AWS region                                                  |
 | AWS_DEFAULT_REGION       | Fallback AWS region                                                   |
@@ -575,6 +660,7 @@ src/
     backup.ts
     banners.ts
     companion.ts
+    completion.ts
     cyberman.ts
     dalek.ts
     doctor.ts
@@ -582,11 +668,14 @@ src/
     lan.ts
     master.ts
     project.ts
+    release.ts
     roster-aliases.ts
     sonic.ts
     special.ts
     system.ts
     tardis.ts
+    update.ts
+    version.ts
     whisper.ts
   core/
     command.ts

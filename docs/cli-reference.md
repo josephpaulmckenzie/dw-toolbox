@@ -80,9 +80,16 @@ covers everything. Exit 0 when clean, 1 when findings exist.
 fix re-scans, then walks findings with a per-item yes/no, delegating
 to existing safe actions only: dw git sync, dw angel snapshot,
 dw dalek exterminate (dry-run preview first, Trash only),
-dw cyberman upgrade. fix N acts on numbered finding N from a fresh
-scan and refuses if it no longer matches. Mutating fixes need a
-terminal yes; non-TTY refuses with a clear message. fix exits 0.
+dw cyberman upgrade. A dirty-repo finding offers a guided commit
+instead of no fix: changed files listed, Whisper pre-check on the
+repo (effective findings, allowlist respected; any finding aborts
+with locations, nothing staged), your typed commit message (empty
+aborts), git add -A + commit, then a separate yes/no push prompt
+(current branch to its upstream only; detached HEAD / no upstream
+refuses the push). Non-TTY prints the exact guided-commit commands
+and changes nothing. fix N acts on numbered finding N from a fresh
+scan and refuses if it no longer matches. Other mutating fixes need
+a terminal yes; non-TTY refuses with a clear message. fix exits 0.
 
 dw sonic <target> points at one thing — a repo name, angel, dalek,
 cyberman, tardis, whisper, doctor, or lan — diagnoses just that, and
@@ -92,7 +99,8 @@ dw lan check is not clean; LAN drift is point-only, never auto-fixed.
 Unknown target/scope exits 2 listing valid scopes and targets.
 
 Never auto-fixed: secrets (sonic only points), AWS/cloud changes,
-committing a dirty worktree, force-push, merge, permanent delete.
+force-push, merge, permanent delete. Sonic never commits without
+your typed message and never pushes without its own yes.
 Angel snapshots taken by sonic still run the Whisper secret pre-scan
 and ask an extra explicit yes if the source whispers. Repo root
 defaults to ~/Documents/Code (DW_SONIC_CODE_ROOT). Portrait in help
@@ -107,6 +115,8 @@ Usage: dw master list
        dw master disable <job>
        dw master run <job> [--scheduled]
        dw master log [job]
+       dw master notify on|off|status [--endpoint URL]
+       dw master notify test
 
 The Master — scheduler. Always watching, always scheming; the drums
 are a heartbeat schedule. The Doctor diagnoses, sonic fixes, the
@@ -132,10 +142,32 @@ run history. Unknown job/subcommand exits 2 listing the jobs.
 angel-snapshot keeps its Whisper secret pre-scan: a scheduled snapshot
 aborts if the source whispers, unless the job was enabled with
 --force-secrets explicitly (recorded in config). dalek-scan never
-exterminates on schedule. State: ~/Library/Application
-Support/dw-toolbox/master.json (0600, atomic writes); logs
-~/Library/Logs/dw-toolbox/master-<job>.log. Off macOS, enable writes
-the plist only and says so. Portrait in help only; runs clean.
+exterminates on schedule.
+
+notify is opt-in and OFF by default: dw master notify on --endpoint
+URL stores the endpoint in the master config (0600, atomic;
+--clear-endpoint removes it, off keeps it). Scheduled runs with
+findings / a non-clean result POST a JSON summary {job, verdict,
+counts, exitCode, summary, timestamp} to that endpoint; clean and
+manual runs send nothing. There is no default or guessed phone
+endpoint — the CybermanWatch phone API (:8770) has no notify route
+yet, so a phone-side endpoint is still needed for real watch
+delivery. The token comes only from DW_NOTIFY_TOKEN (Bearer header;
+never stored, logged, or printed). TLS verification is on by default,
+so the phone API pinned self-signed certificate will be rejected
+unless DW_NOTIFY_INSECURE=1 is set explicitly (rejectUnauthorized:
+false, warned in notify status). 5s timeout; missing endpoint/token
+or a failed POST appends the payload to
+~/Library/Logs/dw-toolbox/master-notify.jsonl and logs a line —
+notify failure never fails the job. dw master notify test sends a
+test payload, only when run explicitly; dw master notify status (or
+bare notify) shows on/off, endpoint or unset, token set/unset, and
+the TLS mode without ever showing the token.
+
+State: ~/Library/Application Support/dw-toolbox/master.json (0600,
+atomic writes); logs ~/Library/Logs/dw-toolbox/master-<job>.log. Off
+macOS, enable writes the plist only and says so. Portrait in help
+only; runs clean.
 ```
 
 ### companion
@@ -158,6 +190,60 @@ Companion never commits, pushes, or enables a schedule by itself.
 Exit 0 when the walkthrough completes (failed checks are reported,
 not fatal); unknown arguments exit 2. TARDIS-door portrait in help
 only; runs clean.
+```
+
+### update
+
+```text
+Usage: dw update [--check]
+
+Self-update the dw-toolbox checkout this dw is running from. The repo
+is located via the realpath of the running CLI (the ~/bin/dw symlink
+resolves into the checkout), verified by package.json name
+"dw-toolbox" and a git worktree top level — a packaged install or any
+other tree is a clear error.
+
+dw update refuses a dirty worktree (change count reported, exit 1; it
+never stashes, forces, or commits for you). On a clean tree it
+fetches, and when the branch is behind its upstream runs in order:
+git pull --rebase, npm ci --ignore-scripts, npm run build, and
+dw test self on the new build, printing version and commit before and
+after. When nothing is behind it reports already current and skips
+the rest.
+
+dw update --check fetches and reports behind/ahead against the
+upstream only — no worktree, dependency, or build changes (a dirty
+tree is reported, since it would block a real update).
+Unknown arguments exit 2. No portrait; runs clean.
+```
+
+### release
+
+```text
+Usage: dw release [patch|minor|major] [--yes]
+
+Cut a dw-toolbox release from the checkout this dw is running from
+(located like dw update: realpath of the running CLI, package.json
+name "dw-toolbox", git worktree top level).
+
+Dry-run is the DEFAULT: dw release prints the plan — current
+version -> next (patch unless minor/major is named), tag vX.Y.Z,
+every step, and any blockers — and changes nothing. No fetch, no
+bump, no commit, no tag, no push.
+
+dw release --yes does it for real. It requires a terminal and a
+typed confirmation (type the exact next version, its v-prefixed
+tag, or RELEASE), and refuses a dirty worktree, a detached HEAD,
+a missing upstream, a branch behind or diverged from its upstream
+(checked after a fresh fetch), and an existing tag, local or on
+the remote. Steps in order: bump package.json (and the
+package-lock.json root version fields when present), npm run
+check (the full check), commit "Release vX.Y.Z", annotated tag
+vX.Y.Z, then push branch + tag together. Never force, never
+stash. If a step fails mid-way, dw release reports exactly what
+state the repo is in and the exact recovery commands; nothing is
+rolled back automatically. Unknown arguments exit 2.
+No portrait; runs clean.
 ```
 
 ### completion
@@ -627,7 +713,7 @@ Review the report before sharing. It is not a database backup and does not inclu
 ```text
 Usage: dw test self
 
-In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 58 command help routes without requiring source or test files.
+In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 60 command help routes without requiring source or test files.
 
 The separate test integration and test hardening commands require a source checkout; packaged installs report this clearly because test files are excluded.
 
@@ -690,6 +776,7 @@ Usage: dw angel snapshot [PATH] [--force-secrets] [--quiet]
        dw angel list [--quiet]
        dw angel verify [NAME]
        dw angel restore [NAME]
+       dw angel prune [--keep N] [--yes] [--quiet]
 
 Weeping Angels — backup snapshots. Don't blink.
 
@@ -702,23 +789,55 @@ list shows snapshots newest first. verify checks the latest or named
 snapshot checksum and archive readability. restore is dry-run only:
 it prints the exact extract command into a new folder and never
 overwrites anything itself.
+
+prune keeps the newest N snapshots (default 4; --keep N, N >= 1 —
+anything else exits 2) and moves older archive+manifest pairs to the
+Trash. It is a dry run by default, listing each candidate's name,
+date, and size plus the total; --yes actually trashes (never
+permanent delete, recoverable until the Trash is emptied). The
+newest snapshot is never pruned. Only snapshots with a manifest in
+the snapshot directory are considered, and an archive path outside
+that directory is refused. The snapshot directory resolves the same
+as list (DW_ANGEL_DIR overrides); the Trash is ~/.Trash (DW_TRASH_DIR
+overrides). The Angel portrait shows in help only; prune runs
+without art.
 ```
 
 ### whisper
 
 ```text
 Usage: dw whisper scan [PATH] [--quiet]
+       dw whisper allow <file:line|path> [--reason TEXT]
+       dw whisper allowed
+       dw whisper disallow <file:line|path>
 
 Whisper Men — secret scanner. They whisper your secrets back.
 
-Scans PATH (default current directory) for leaked Telegram bot
-tokens, AWS keys, GitHub/Slack/OpenAI-style tokens, private key
-headers, and generic token/password assignments.
+scan searches PATH (default current directory) for leaked Telegram
+bot tokens, AWS keys, GitHub/Slack/OpenAI-style tokens, private key
+headers, and generic token/password assignments. Reports file:line
+and secret type only — secret values are never printed. Skips
+node_modules, .git, dist, and basic .gitignore entries. Exits
+nonzero when effective (post-allowlist) findings exist, and reports
+how many findings the allowlist suppressed.
 
-Reports file:line and secret type only — secret values are never
-printed. Skips node_modules, .git, dist, and basic .gitignore
-entries. Exits nonzero when findings exist. The Whisper Man portrait
-shows in help only (dw whisper --help); scans run without art.
+allow records a known false positive. file:line stores only the
+sha256 of that line (never the line or any secret); if the line
+changes, the finding alerts again as a stale allowance — review it,
+then re-run allow to renew. A path with no :line allows the whole
+file, present and future findings alike; that is broader, the
+command warns, and file:line is preferred. Never put a real secret
+in --reason. allowed lists entries with status (active, stale,
+whole file, file missing); disallow removes one by the same
+file:line or path.
+
+Allowlist: ~/Library/Application Support/dw-toolbox/whisper-allow.json
+(mode 0600, atomic writes; DW_WHISPER_ALLOW_CONFIG overrides).
+Nothing is seeded automatically. A corrupt config is an error,
+never silently ignored. Doctor, sonic, the Angel pre-scan, and the
+Master whisper-scan job use effective findings with the suppressed
+count reported. The Whisper Man portrait shows in help only
+(dw whisper --help); scans run without art.
 --quiet / --no-animation are still accepted.
 Aliases: dw whisperman, dw whispermen.
 ```

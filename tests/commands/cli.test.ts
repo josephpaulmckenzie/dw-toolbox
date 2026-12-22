@@ -13,6 +13,8 @@ const commands = [
   'sonic',
   'master',
   'companion',
+  'update',
+  'release',
   'completion',
   'project test',
   'project preflight',
@@ -157,6 +159,8 @@ describe('legacy CLI command parity', () => {
         'src/commands/special.ts',
         'src/commands/roster-aliases.ts',
         'src/commands/completion.ts',
+        'src/commands/update.ts',
+        'src/commands/release.ts',
         'src/commands/version.ts',
       ].map((file) => stat(path.join(repoRoot, file)).then((info) => info.mtimeMs)),
     );
@@ -176,7 +180,7 @@ describe('legacy CLI command parity', () => {
     expect(packageJson.bin).toEqual({ dw: './dist/cli.js' });
   });
 
-  it('registers all 58 canonical leaf commands (git sync dispatched separately)', async () => {
+  it('registers all 60 canonical leaf commands (git sync dispatched separately)', async () => {
     const source = await readFile(new URL('../../src/cli.ts', import.meta.url), 'utf8');
 
     const routesMatch = source.match(/const routes:[\s\S]*?=\s*\{([\s\S]*?)\n\};/);
@@ -191,8 +195,8 @@ describe('legacy CLI command parity', () => {
       ...routesMatch[1].matchAll(/^\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_$][\w$]*))\s*:/gm),
     ].map((match) => match[1] ?? match[2] ?? match[3]);
 
-    expect(commands).toHaveLength(58);
-    expect(registeredCommands).toHaveLength(57);
+    expect(commands).toHaveLength(60);
+    expect(registeredCommands).toHaveLength(59);
     expect(new Set(registeredCommands)).toEqual(
       new Set(commands.filter((command) => command !== 'git sync')),
     );
@@ -253,6 +257,16 @@ describe('legacy CLI command parity', () => {
     expect(projectGit.indexOf("'companion'")).toBeGreaterThan(projectGit.indexOf("'master'"));
     expect(
       projectGit.slice(projectGit.indexOf("'master'"), projectGit.indexOf("'companion'")),
+    ).not.toContain("'project");
+    // Update sits immediately after companion: onboards, then self-updates.
+    expect(projectGit.indexOf("'update'")).toBeGreaterThan(projectGit.indexOf("'companion'"));
+    expect(
+      projectGit.slice(projectGit.indexOf("'companion'"), projectGit.indexOf("'update'")),
+    ).not.toContain("'project");
+    // Release sits immediately after update: onboards, self-updates, releases.
+    expect(projectGit.indexOf("'release'")).toBeGreaterThan(projectGit.indexOf("'update'"));
+    expect(
+      projectGit.slice(projectGit.indexOf("'update'"), projectGit.indexOf("'release'")),
     ).not.toContain("'project");
     for (const name of [
       'git status',
@@ -315,7 +329,7 @@ describe('legacy CLI command parity', () => {
     for (const name of commands) {
       expect(reference, 'CLI reference should document ' + name).toContain('### ' + name);
     }
-    expect(reference.match(/^### /gm)).toHaveLength(58);
+    expect(reference.match(/^### /gm)).toHaveLength(60);
     expect(reference).toContain('exact interactive confirmation');
     expect(reference).toContain('changes Git history and remote state');
   });
@@ -352,6 +366,8 @@ describe('legacy CLI command parity', () => {
       'master',
       'lan',
       'companion',
+      'update',
+      'release',
       'completion',
     ]);
 

@@ -593,6 +593,8 @@ export async function toolkitSelfTest(): Promise<number> {
     'sonic',
     'master',
     'companion',
+    'update',
+    'release',
     'completion',
     'project test',
     'project preflight',

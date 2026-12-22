@@ -31,7 +31,7 @@ import { doctorCommand } from './system.js';
 import { cybermanChecks } from './cyberman.js';
 import { formatBytes, scanDalek, type DalekReport } from './dalek.js';
 import { angelList, type AngelManifest } from './angel.js';
-import { whisperScan, type WhisperFinding } from './whisper.js';
+import { whisperScanDetailed, type WhisperFinding, type WhisperScanResult } from './whisper.js';
 import { repoSummaries, sonicCodeRoot, type RepoSummary } from './sonic.js';
 import type { TardisCheckResult } from './tardis.js';
 
@@ -49,8 +49,8 @@ export interface DoctorOptions {
   dalekScan?: () => Promise<Pick<DalekReport, 'items' | 'reclaimableBytes'>>;
   /** Inject Angel snapshot listing (tests). */
   snapshots?: () => Promise<AngelManifest[]>;
-  /** Inject the Whisper sweep (tests). */
-  whisper?: (target: string) => Promise<WhisperFinding[]>;
+  /** Inject the Whisper sweep (tests). A bare findings array means no suppressions. */
+  whisper?: (target: string) => Promise<WhisperFinding[] | WhisperScanResult>;
   /** Inject cross-repo summaries for --all (tests). */
   repos?: () => Promise<RepoSummary[]>;
 }
@@ -192,12 +192,17 @@ export async function doctorBossCommand(
       settle(options.dalekScan ? options.dalekScan() : scanDalek({ home })),
       settle(options.snapshots ? options.snapshots() : angelList({ home })),
       settle(
-        (async (): Promise<WhisperFinding[] | undefined> => {
+        (async (): Promise<WhisperScanResult | undefined> => {
           const isRepo = await access(path.join(cwd, '.git'), constants.F_OK)
             .then(() => true)
             .catch(() => false);
           if (!isRepo) return undefined;
-          return options.whisper ? options.whisper(cwd) : whisperScan(cwd);
+          // Effective (post-allowlist) findings, so an allowed false
+          // positive stops making the verdict cry wolf.
+          const swept = options.whisper
+            ? await options.whisper(cwd)
+            : await whisperScanDetailed(cwd, { env, home });
+          return Array.isArray(swept) ? { findings: swept, suppressed: 0, stale: 0 } : swept;
         })(),
       ),
       all
@@ -259,11 +264,15 @@ export async function doctorBossCommand(
   } else if (whisperResult.value === undefined) {
     lines.push('Whisper Men: skipped — current directory is not a git repo (dw whisper scan)');
   } else {
-    whisperFindings = whisperResult.value.length;
+    whisperFindings = whisperResult.value.findings.length;
+    const suppressedNote =
+      whisperResult.value.suppressed > 0
+        ? ` (${whisperResult.value.suppressed} suppressed by allowlist)`
+        : '';
     lines.push(
       whisperFindings === 0
-        ? 'Whisper Men: no leaked secrets found here (dw whisper scan)'
-        : `Whisper Men: ${whisperFindings} possible leaked secret(s) here — values never shown (dw whisper scan)`,
+        ? `Whisper Men: no leaked secrets found here${suppressedNote} (dw whisper scan)`
+        : `Whisper Men: ${whisperFindings} possible leaked secret(s) here — values never shown${suppressedNote} (dw whisper scan)`,
     );
   }
 

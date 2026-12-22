@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { doctorBossCommand, doctorVerdict } from '../../src/commands/doctor.js';
 import type { AngelManifest } from '../../src/commands/angel.js';
 import type { TardisCheckResult } from '../../src/commands/tardis.js';
+import { whisperLineHash } from '../../src/commands/whisper.js';
 
 let cwd: string;
 let output: string;
@@ -287,5 +288,56 @@ describe('doctorVerdict', () => {
     });
     expect(stale.healthy).toBe(false);
     expect(stale.attention[0]).toContain('latest Angel snapshot is 20d old');
+  });
+});
+
+describe('dw doctor whisper allowlist (effective findings)', () => {
+  it('allowed false positives do not make the verdict cry wolf', async () => {
+    await mkdir(path.join(cwd, '.git'));
+    const leakLine = 'const bot = "123456789:' + 'A'.repeat(35) + '";';
+    await writeFile(path.join(cwd, 'fixture.ts'), leakLine + '\n');
+    const configPath = path.join(cwd, 'whisper-allow.json');
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            path: path.join(cwd, 'fixture.ts'),
+            line: 1,
+            lineHash: whisperLineHash(leakLine),
+            reason: 'fake fixture',
+          },
+        ],
+      }),
+    );
+    const { whisper: _injected, ...rest } = healthyOptions();
+    const code = await doctorBossCommand([], {
+      ...rest,
+      env: { DW_WHISPER_ALLOW_CONFIG: configPath },
+    });
+    expect(code).toBe(0);
+    expect(output).toContain(
+      'Whisper Men: no leaked secrets found here (1 suppressed by allowlist) (dw whisper scan)',
+    );
+    expect(output).toContain("Allons-y — everything's healthy");
+  });
+
+  it('effective findings still earn attention, suppressed count shown', async () => {
+    await mkdir(path.join(cwd, '.git'));
+    const options = {
+      ...healthyOptions(),
+      whisper: async () => ({
+        findings: [{ file: 'a.ts', line: 1, type: 'Telegram bot token' }],
+        suppressed: 2,
+        stale: 0,
+      }),
+    };
+    expect(await doctorBossCommand([], options)).toBe(0);
+    expect(output).toContain(
+      'Whisper Men: 1 possible leaked secret(s) here — values never shown (2 suppressed by allowlist)',
+    );
+    expect(output).toContain('1 possible leaked secret(s) whispered');
+    expect(output).toContain('needs attention');
   });
 });

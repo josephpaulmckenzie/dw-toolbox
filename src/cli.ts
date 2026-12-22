@@ -50,6 +50,8 @@ import { masterCommand } from './commands/master.js';
 import { lanCommand } from './commands/lan.js';
 import { companionCommand } from './commands/companion.js';
 import { completionCommand } from './commands/completion.js';
+import { updateCommand } from './commands/update.js';
+import { releaseCommand } from './commands/release.js';
 import { versionCommand } from './commands/version.js';
 import { commandAliases, resolveCommandAlias } from './commands/roster-aliases.js';
 import { sourceBackup, dataBackup, dataVerify, dataRestoreDrill } from './commands/backup.js';
@@ -99,7 +101,7 @@ const families: Readonly<Record<string, readonly string[]>> = {
 /**
  * Old one-word names are permanent aliases for the canonical two-word
  * names: they route identically, with no deprecation warning, and do not
- * inflate the 58 canonical leaf-command count. See `dw help aliases`.
+ * inflate the 60 canonical leaf-command count. See `dw help aliases`.
  */
 const legacyAliases: Readonly<Record<string, string>> = {
   status: 'git status',
@@ -238,6 +240,8 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   sonic: () => sonicCommand(args),
   master: () => masterCommand(args),
   companion: () => companionCommand(args),
+  update: () => updateCommand(args),
+  release: () => releaseCommand(args),
   completion: () => completionCommand(args),
   'project snapshot': () => snapshotCommand(projectArgument()),
   'backup verify': () => backupVerifyCommand(args[0] ?? ''),
@@ -293,8 +297,10 @@ const helpRows = [
   ['project snapshot [PATH]', 'Write a timestamped local diagnostic report'],
   ['doctor [PATH] [--all]', 'The Doctor: prerequisites, roster checkup, --all cross-repo'],
   ['sonic scan|fix|<target>', 'Sonic screwdriver: numbered findings, fix with a yes each'],
-  ['master list|enable|disable', 'The Master: scheduler — always watching, roster jobs on time'],
+  ['master list|enable|disable|notify', 'The Master: scheduler, roster jobs on time'],
   ['companion [--dry-run]', 'First-run onboarding: checks, host exports, master jobs, LAN pins'],
+  ['update [--check]', 'Self-update this dw-toolbox checkout: pull, install, build, test'],
+  ['release [patch|minor|major]', 'Cut a release: dry-run default, --yes to ship'],
   ['completion zsh|bash|install', 'Shell completion scripts + zsh install'],
   ['project test [PATH]', 'Run project checks in sequence'],
   ['project preflight [PATH]', 'Check repository readiness and prerequisites'],
@@ -331,7 +337,7 @@ const helpRows = [
   ['lan check|list|expect', 'LAN pinned devices: answering board, drift detection'],
   ['backup source [PATH]', 'Create a source archive'],
   ['backup verify ARCHIVE.tar.gz', 'Verify archive readability and checksum'],
-  ['angel snapshot|list|verify', "Weeping Angel backup snapshots — don't blink"],
+  ['angel snapshot|list|verify|prune', "Weeping Angel backup snapshots — don't blink"],
   ['cleanup preview [PATH]', 'Preview eligible cache cleanup targets'],
   ['cleanup safe [PATH] [--yes]', 'Remove allowlisted caches after confirmation'],
   ['dalek scan|exterminate', 'Exterminate junk: scan reclaimable space, trash selected categories'],
@@ -346,7 +352,7 @@ const helpRows = [
   ['test integration', 'Run mocked command integration tests'],
   ['test hardening', 'Run archive, URL, and credential safety tests'],
   ['integration-audit [OPTIONS]', 'Run local and read-only integration diagnostics'],
-  ['whisper scan [PATH]', 'Whisper Men secret scanner — reports type only, never values'],
+  ['whisper scan|allow|allowed|disallow', 'Whisper Men secret scanner — type only, never values'],
 ] as const;
 
 /** Print the full command catalog and common invocation rules. */
@@ -361,6 +367,8 @@ function usage(): void {
         'sonic',
         'master',
         'companion',
+        'update',
+        'release',
         'completion',
         'project test',
         'project preflight',
@@ -501,9 +509,9 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     '       dw sonic fix [N|SCOPE]',
     '       dw sonic <target>',
     'Sonic screwdriver — point-and-buzz. The Doctor diagnoses; sonic acts. scan is read-only: numbered findings across git (every repo in ~/Documents/Code: dirty, behind/ahead, no remote, detached HEAD, whitespace), aws identity, system (Cyberman systems, LAN pinned-device drift, disk, Time Machine), backup (Angel snapshot age, Dalek junk), and diagnostics (Whisper count), each with severity, evidence, and the fix named. SCOPE is git|aws|system|backup|diagnostics or a repo name; bare scan covers everything. Exit 0 when clean, 1 when findings exist.',
-    'fix re-scans, then walks findings with a per-item yes/no, delegating to existing safe actions only: dw git sync, dw angel snapshot, dw dalek exterminate (dry-run preview first, Trash only), dw cyberman upgrade. fix N acts on numbered finding N from a fresh scan and refuses if it no longer matches. Mutating fixes need a terminal yes; non-TTY refuses with a clear message.',
+    'fix re-scans, then walks findings with a per-item yes/no, delegating to existing safe actions only: dw git sync, dw angel snapshot, dw dalek exterminate (dry-run preview first, Trash only), dw cyberman upgrade. A dirty-repo finding offers a guided commit instead of no fix: changed files listed, Whisper pre-check on the repo (effective findings, allowlist respected; any finding aborts with locations, nothing staged), your typed commit message (empty aborts), git add -A + commit, then a separate yes/no push prompt (current branch to its upstream only; detached HEAD / no upstream refuses the push). Non-TTY prints the exact guided-commit commands and changes nothing. fix N acts on numbered finding N from a fresh scan and refuses if it no longer matches. Other mutating fixes need a terminal yes; non-TTY refuses with a clear message.',
     'dw sonic <target> points at one thing — a repo name, angel, dalek, cyberman, tardis, whisper, doctor, or lan — diagnoses just that, and offers its fixes on the spot. The system category also carries one aggregated LAN finding (pinned-device drift / not answering) when dw lan check is not clean; LAN drift is point-only, never auto-fixed. Unknown target/scope exits 2 listing valid scopes and targets.',
-    'Never auto-fixed: secrets (sonic only points), AWS/cloud changes, committing a dirty worktree, force-push, merge, permanent delete. Angel snapshots taken by sonic still run the Whisper secret pre-scan and ask an extra explicit yes if the source whispers. Repo root defaults to ~/Documents/Code (DW_SONIC_CODE_ROOT). Portrait in help only; sonic runs clean, no sound or animation.',
+    'Never auto-fixed: secrets (sonic only points), AWS/cloud changes, force-push, merge, permanent delete. Sonic never commits without your typed message and never pushes without its own yes. Angel snapshots taken by sonic still run the Whisper secret pre-scan and ask an extra explicit yes if the source whispers. Repo root defaults to ~/Documents/Code (DW_SONIC_CODE_ROOT). Portrait in help only; sonic runs clean, no sound or animation.',
   ],
   master: [
     'Usage: dw master list',
@@ -511,14 +519,27 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     '       dw master disable <job>',
     '       dw master run <job> [--scheduled]',
     '       dw master log [job]',
+    '       dw master notify on|off|status [--endpoint URL]',
+    '       dw master notify test',
     'The Master — scheduler. Always watching, always scheming; the drums are a heartbeat schedule. The Doctor diagnoses, sonic fixes, the Master makes the roster do its jobs on time. Jobs are an allowlist only (angel-snapshot, dalek-scan, whisper-scan, doctor-checkup, sonic-scan) — no arbitrary commands and no scheduled git sync/push ever.',
     'enable writes ~/Library/LaunchAgents/com.joseph.dw-master.<job>.plist and launchctl-bootstraps it, printing exactly what will run and when. Nothing is enabled by default or by the installer. disable boots the agent out and removes the plist. run executes a job now in the foreground (the LaunchAgent invokes the same path with --scheduled). list shows schedule, enabled state, and last run/result; log tails run history.',
     'angel-snapshot is the only scheduled mutating job, and its Whisper secret pre-scan still applies: a scheduled snapshot aborts if the source whispers, unless the job was enabled with --force-secrets explicitly (recorded in config). dalek-scan is report-only on schedule, never exterminate. State lives in ~/Library/Application Support/dw-toolbox/master.json (0600), logs in ~/Library/Logs/dw-toolbox/master-<job>.log. Portrait in help only; runs clean.',
+    'notify is opt-in, OFF by default: dw master notify on --endpoint URL stores an explicit endpoint in the master config (no default/guessed phone endpoint — the CybermanWatch phone API has no notify route yet, so a phone-side endpoint is still needed for real watch delivery). Scheduled runs with findings / a non-clean result POST JSON {job, verdict, counts, exitCode, summary, timestamp}; clean and manual runs send nothing. Token only from DW_NOTIFY_TOKEN (Bearer, never stored/logged/printed). TLS verification on by default; the pinned self-signed phone certificate needs explicit DW_NOTIFY_INSECURE=1 (rejectUnauthorized: false, warned in status). 5s timeout; missing endpoint/token or a failed POST appends the payload to ~/Library/Logs/dw-toolbox/master-notify.jsonl and logs a line — notify failure never fails the job. dw master notify test sends a test payload only when run explicitly.',
   ],
   companion: [
     'Usage: dw companion [--dry-run]',
     'First-run onboarding for a fresh clone of the public dw-toolbox repo. Checks Node >= 24, git present, and the dw test self route, explains the DW_TARDIS_PHONE_HOST / DW_TARDIS_SERVER_HOST / DW_TARDIS_MAC_AGENT_HOST LAN host exports, then offers setup one item at a time, each needing its own terminal yes: append missing exports to ~/.zprofile (prompted values with dw lan pin defaults; existing export lines are never overwritten or duplicated), enable Master scheduler jobs chosen from the allowlist (delegated to dw master enable), and pin LAN devices (delegated to dw lan expect).',
     'Non-TTY runs and --dry-run print the plan only and change nothing. Companion never commits, pushes, or enables a schedule by itself. Exit 0 when the walkthrough completes (failed checks are reported, not fatal); unknown arguments exit 2. TARDIS-door portrait in help only; runs clean.',
+  ],
+  update: [
+    'Usage: dw update [--check]',
+    'Self-update the dw-toolbox checkout this dw is running from, located via the realpath of the running CLI (the ~/bin/dw symlink resolves into the checkout) and verified by package.json name "dw-toolbox" plus a git worktree top level — a packaged install or any other tree is a clear error.',
+    'Refuses a dirty worktree (change count reported, exit 1; never stashes, forces, or commits for you). On a clean tree it fetches, and when behind its upstream runs git pull --rebase, npm ci --ignore-scripts, npm run build, and dw test self on the new build, printing version and commit before and after. Already current skips the rest. --check fetches and reports behind/ahead only, changing nothing. Unknown arguments exit 2. No portrait; runs clean.',
+  ],
+  release: [
+    'Usage: dw release [patch|minor|major] [--yes]',
+    'Cut a dw-toolbox release from the checkout this dw is running from, located like dw update (realpath of the running CLI, package.json name "dw-toolbox", git worktree top level). Dry-run is the DEFAULT: dw release prints the plan — current version -> next (patch unless minor/major is named), tag vX.Y.Z, every step, and any blockers — and changes nothing.',
+    'dw release --yes does it for real: terminal plus typed confirmation (the exact next version, its v-prefixed tag, or RELEASE), refusing a dirty worktree, detached HEAD, missing upstream, behind/diverged upstream (after a fresh fetch), and an existing tag local or remote. Steps: bump package.json (+ package-lock.json root version fields), npm run check, commit "Release vX.Y.Z", annotated tag, push branch + tag together, never force. A mid-way failure reports the exact state and recovery commands. Unknown arguments exit 2. No portrait; runs clean.',
   ],
   completion: [
     'Usage: dw completion zsh',
@@ -763,7 +784,7 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
   ],
   'test self': [
     'Usage: dw test self',
-    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 58 command help routes without requiring source or test files.',
+    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 60 command help routes without requiring source or test files.',
     'The separate test integration and test hardening commands require a source checkout; packaged installs exclude test files.',
     'Alias: dw self-test (permanent).',
   ],
@@ -775,8 +796,12 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
   ],
   whisper: [
     'Usage: dw whisper scan [PATH]',
+    '       dw whisper allow <file:line|path> [--reason TEXT]',
+    '       dw whisper allowed',
+    '       dw whisper disallow <file:line|path>',
     'Whisper Men secret scanner. Scans PATH (default current directory) for leaked Telegram bot tokens, AWS keys, GitHub/Slack/OpenAI-style tokens, private key headers, and generic token/password assignments.',
-    'Reports file:line and secret type only — secret values are never printed. Skips node_modules, .git, dist, and basic .gitignore entries. Exits nonzero when findings exist.',
+    'Reports file:line and secret type only — secret values are never printed. Skips node_modules, .git, dist, and basic .gitignore entries. Exits nonzero when effective findings exist.',
+    'allow records a known false positive: file:line stores only the sha256 of that line, so a changed line alerts again as a stale allowance; a path with no :line allows the whole file (broader — warned). allowed lists entries; disallow removes one. Allowlist: ~/Library/Application Support/dw-toolbox/whisper-allow.json (0600, DW_WHISPER_ALLOW_CONFIG overrides); nothing seeded, corrupt config errors loudly. Doctor/sonic/Angel/Master use effective findings with the suppressed count reported.',
     'Aliases: dw whisperman, dw whispermen.',
   ],
   tardis: [
@@ -808,8 +833,9 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     '       dw angel list',
     '       dw angel verify [NAME]',
     '       dw angel restore [NAME]',
+    '       dw angel prune [--keep N] [--yes]',
     "Weeping Angels backup snapshots — don't blink. snapshot creates a timestamped tar.gz of PATH (default ~/Documents/Code) in ~/Documents/Archive/angel-snapshots/ with a manifest (file count, bytes, sha256), excluding node_modules/dist/.next/coverage/.cache and keeping Git history. Before archiving, a Whisper secret pre-scan runs over the source: if possible secrets are found, it warns with the count (values never shown) and requires an explicit yes, because snapshots are unencrypted; non-interactive runs abort unless --force-secrets is given.",
-    'list shows snapshots newest first. verify checks the latest or named snapshot checksum and archive readability. restore is dry-run only: it prints the exact extract command into a new folder and never overwrites anything.',
+    'list shows snapshots newest first. verify checks the latest or named snapshot checksum and archive readability. restore is dry-run only: it prints the exact extract command into a new folder and never overwrites anything. prune keeps the newest N snapshots (default 4, --keep N with N >= 1) and moves older archive+manifest pairs to the Trash: dry-run by default listing name/date/size, --yes actually trashes (never permanent delete), and the newest snapshot is never pruned. The snapshot directory resolves like list (DW_ANGEL_DIR overrides); Trash is ~/.Trash (DW_TRASH_DIR overrides).',
     'Alias: dw angels.',
   ],
   dalek: [
@@ -863,7 +889,7 @@ function printAliases(): void {
     '',
     'Old names are permanent aliases: they route identically to the canonical',
     'two-word names, with no deprecation warning, and do not add to the',
-    '58 canonical leaf commands.',
+    '60 canonical leaf commands.',
     '',
   ];
   for (const [oldName, canonical] of Object.entries(legacyAliases)) {
@@ -943,6 +969,8 @@ async function dispatch(): Promise<number> {
     if (topic === 'master') return masterCommand(['--help']);
     if (topic === 'lan') return lanCommand(['--help']);
     if (topic === 'companion') return companionCommand(['--help']);
+    if (topic === 'update') return updateCommand(['--help']);
+    if (topic === 'release') return releaseCommand(['--help']);
     if (topic === 'completion') return completionCommand(['--help']);
     if (topic === 'version') return versionCommand();
     if (topic === 'novnc') return noVncCommand(['--help']);
@@ -1009,6 +1037,8 @@ async function dispatch(): Promise<number> {
     'master',
     'lan',
     'companion',
+    'update',
+    'release',
     'completion',
   ].includes(command);
   if (!ownsHelp && (args.includes('--help') || args.includes('-h'))) {

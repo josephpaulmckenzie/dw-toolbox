@@ -13,9 +13,18 @@
  * drift is never auto-fixed, sonic only points at the router/private-MAC
  * cause and prints the pin + export updates.
  *
- * Never auto-fixed: secrets (point only), AWS/cloud changes, committing a
- * dirty worktree, force-push, merge, permanent delete. Mutating fixes
- * require a TTY yes; non-TTY refuses with a clear message.
+ * A dirty-worktree finding offers a guided commit instead: changed
+ * files listed, Whisper pre-check on the repo (effective findings,
+ * allowlist respected; any finding aborts with locations), a typed
+ * commit message (empty aborts), git add -A + commit, then a separate
+ * yes/no push prompt (current branch to its upstream only; detached
+ * HEAD / no upstream refuses the push). Non-TTY prints the exact
+ * commands and changes nothing.
+ *
+ * Never auto-fixed: secrets (point only), AWS/cloud changes,
+ * force-push, merge, permanent delete. Mutating fixes require a TTY
+ * yes (the typed commit message is the guided-commit yes); non-TTY
+ * refuses with a clear message.
  *
  * Exit codes: scan 0 = no findings, 1 = findings; fix 0; unknown
  * target/scope 2. Portrait shows in help only; runs are clean.
@@ -34,14 +43,15 @@ import { helpWithPortrait } from './banners.js';
 import { cybermanChecks, cybermanCommand } from './cyberman.js';
 import { exterminateDalek, formatBytes, scanDalek, type DalekReport } from './dalek.js';
 import { checkLan, lanExportSnippet, type LanReport } from './lan.js';
-import { whisperScan, type WhisperFinding } from './whisper.js';
+import { whisperScanDetailed, type WhisperFinding, type WhisperScanResult } from './whisper.js';
 import type { TardisCheckResult } from './tardis.js';
 
 const execFileAsync = promisify(execFile);
 
 export type SonicCategory = 'git' | 'aws' | 'system' | 'backup' | 'diagnostics';
 export type SonicSeverity = 'high' | 'medium' | 'low';
-export type SonicFixKind = 'git-sync' | 'angel-snapshot' | 'dalek-exterminate' | 'cyberman-upgrade';
+export type SonicFixKind =
+  'git-sync' | 'angel-snapshot' | 'dalek-exterminate' | 'cyberman-upgrade' | 'guided-commit';
 
 export interface SonicFinding {
   /** Stable identity, used to verify a numbered finding still matches. */
@@ -53,7 +63,7 @@ export interface SonicFinding {
   /** Named fix, or why there is no safe automatic fix. */
   fixLabel: string;
   fixKind?: SonicFixKind;
-  /** Repo path for git-sync fixes. */
+  /** Repo path for git-sync / guided-commit fixes. */
   repoPath?: string;
 }
 
@@ -67,14 +77,16 @@ export interface SonicOptions {
   isTTY?: boolean;
   /** Inject the yes/no prompt (tests). */
   ask?: (question: string) => Promise<boolean>;
+  /** Inject the free-text prompt, e.g. guided-commit message (tests). */
+  askText?: (question: string) => Promise<string>;
   /** Inject system probes (tests). */
   checks?: () => Promise<TardisCheckResult[]>;
   /** Inject Dalek scan summary (tests). */
   dalekScan?: () => Promise<Pick<DalekReport, 'items' | 'reclaimableBytes'>>;
   /** Inject Angel snapshot listing (tests). */
   snapshots?: () => Promise<{ name: string; createdAt: string }[]>;
-  /** Inject Whisper sweep (tests). */
-  whisper?: (target: string) => Promise<WhisperFinding[]>;
+  /** Inject Whisper sweep (tests). A bare findings array means no suppressions. */
+  whisper?: (target: string) => Promise<WhisperFinding[] | WhisperScanResult>;
   /** Inject AWS identity probe (tests): true valid, false invalid, undefined skip. */
   awsIdentity?: () => Promise<boolean | undefined>;
   /** Inject LAN check report (tests); defaults to the real dw lan check. */
@@ -114,20 +126,26 @@ export function sonicCodeRoot(options: Pick<SonicOptions, 'env' | 'home'> = {}):
   return env.DW_SONIC_CODE_ROOT ?? path.join(home, 'Documents', 'Code');
 }
 
-async function git(repo: string, args: string[]): Promise<{ code: number; stdout: string }> {
+async function git(
+  repo: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
     const result = await execFileAsync('git', args, {
       cwd: repo,
       encoding: 'utf8',
-      timeout: 10_000,
+      timeout: 30_000,
       maxBuffer: 1024 * 1024,
+      ...(env ? { env: { ...process.env, ...env } } : {}),
     });
-    return { code: 0, stdout: result.stdout };
+    return { code: 0, stdout: result.stdout, stderr: result.stderr };
   } catch (error) {
-    const failure = error as { code?: number | string; stdout?: string };
+    const failure = error as { code?: number | string; stdout?: string; stderr?: string };
     return {
       code: typeof failure.code === 'number' ? failure.code : 1,
       stdout: failure.stdout ?? '',
+      stderr: failure.stderr ?? '',
     };
   }
 }
@@ -240,7 +258,11 @@ async function gitFindings(repo: string): Promise<SonicFinding[]> {
       severity: 'medium',
       title: `${name}: dirty worktree`,
       evidence: `${dirtyCount} changed/untracked path(s) on ${detached ? 'detached HEAD' : summary.branch}.`,
-      fixLabel: 'no automatic fix — sonic never commits for you (dw git status)',
+      fixLabel:
+        'guided commit: dw sonic fix N lists changes, Whisper-checks the repo, ' +
+        'asks for your commit message, commits, then asks separately about pushing',
+      fixKind: 'guided-commit',
+      repoPath: repo,
     });
   }
 
@@ -531,17 +553,49 @@ async function diagnosticsFindings(options: SonicOptions): Promise<SonicFinding[
     .then(() => true)
     .catch(() => false);
   if (!isRepo) return [];
-  const findings = await (options.whisper ? options.whisper(cwd) : whisperScan(cwd)).catch(
-    () => undefined,
-  );
-  if (!findings || findings.length === 0) return [];
+  let swept: WhisperScanResult;
+  try {
+    // Effective (post-allowlist) findings: allowed false positives do
+    // not raise a sonic finding; the suppressed count rides along.
+    const result = options.whisper
+      ? await options.whisper(cwd)
+      : await whisperScanDetailed(cwd, {
+          ...(options.env ? { env: options.env } : {}),
+          ...(options.home ? { home: options.home } : {}),
+        });
+    swept = Array.isArray(result) ? { findings: result, suppressed: 0, stale: 0 } : result;
+  } catch (error) {
+    // A corrupt allowlist (or any sweep failure) is reported, never
+    // silently treated as clean.
+    return [
+      {
+        key: 'diagnostics:whisper',
+        category: 'diagnostics',
+        severity: 'high',
+        title: 'Whisper sweep unavailable',
+        evidence: error instanceof Error ? error.message : String(error),
+        fixLabel: 'fix the Whisper allowlist/config, then dw whisper scan',
+      },
+    ];
+  }
+  if (swept.findings.length === 0) return [];
+  const notes = [
+    swept.suppressed > 0 ? `${swept.suppressed} suppressed by allowlist.` : '',
+    swept.stale > 0
+      ? `${swept.stale} stale allowlist entr${swept.stale === 1 ? 'y' : 'ies'} — line changed since allowed.`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
   return [
     {
       key: 'diagnostics:whisper',
       category: 'diagnostics',
       severity: 'high',
       title: 'Whisper Men found possible leaked secrets',
-      evidence: `${findings.length} finding(s) in ${cwd} — values never shown.`,
+      evidence:
+        `${swept.findings.length} finding(s) in ${cwd} — values never shown.` +
+        (notes ? ` ${notes}` : ''),
       fixLabel: 'no automatic fix — sonic only points at secrets (dw whisper scan)',
     },
   ];
@@ -668,6 +722,154 @@ async function runFixAction(
   }
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/** Exact guided-commit commands, printed when there is no terminal. */
+export function guidedCommitCommands(repo: string): string[] {
+  const at = `git -C ${shellQuote(repo)}`;
+  return [
+    `${at} status --short`,
+    `dw whisper scan ${shellQuote(repo)}`,
+    `${at} add -A`,
+    `${at} commit -m '<your commit message>'`,
+    `${at} push   # only if you want to push, current branch to its upstream`,
+  ];
+}
+
+function defaultAskText(): (question: string) => Promise<string> {
+  return async (question: string): Promise<string> => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return await rl.question(question);
+    } finally {
+      rl.close();
+    }
+  };
+}
+
+/**
+ * Guided commit for a dirty-repo finding. Lists changed files, runs
+ * the Whisper pre-check on the repo (effective findings; allowlist
+ * respected; any finding aborts before anything is staged), prompts
+ * for the commit message (empty aborts), git add -A + commit, then a
+ * separate yes/no push prompt. Push is the current branch to its
+ * upstream only (plain `git push`); detached HEAD or no upstream
+ * refuses the push with a message. Non-TTY prints the exact commands
+ * and changes nothing. Returns true when the finding is addressed
+ * (committed; push declined/refused still counts — the dirt is gone).
+ */
+export async function guidedCommit(
+  finding: SonicFinding,
+  options: SonicOptions = {},
+): Promise<boolean> {
+  const write = options.write ?? ((text: string) => void process.stdout.write(text));
+  const isTTY = options.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const repo = finding.repoPath;
+  if (!repo) {
+    write(`${finding.title} — no repo path recorded; nothing changed.\n`);
+    return false;
+  }
+  if (!isTTY) {
+    write(
+      `${finding.title} — guided commit needs a terminal (Whisper pre-check, ` +
+        'your commit message, separate push yes). Nothing was changed. ' +
+        'Exact commands to run yourself:\n' +
+        guidedCommitCommands(repo)
+          .map((command) => `  ${command}\n`)
+          .join(''),
+    );
+    return false;
+  }
+  const ask = options.ask ?? defaultAsk(write);
+  const askText = options.askText ?? defaultAskText();
+
+  const status = await git(repo, ['status', '--porcelain=v1', '--untracked-files=all']);
+  const changed = status.stdout.split('\n').filter((line) => line.trim());
+  if (status.code !== 0 || changed.length === 0) {
+    write(`${finding.title} — worktree is clean now; nothing to commit.\n`);
+    return true;
+  }
+  write(`Changed files in ${repo}:\n${changed.map((line) => `  ${line}\n`).join('')}`);
+
+  let swept: WhisperScanResult;
+  try {
+    const result = options.whisper
+      ? await options.whisper(repo)
+      : await whisperScanDetailed(repo, {
+          ...(options.env ? { env: options.env } : {}),
+          ...(options.home ? { home: options.home } : {}),
+        });
+    swept = Array.isArray(result) ? { findings: result, suppressed: 0, stale: 0 } : result;
+  } catch (error) {
+    write(
+      'Whisper pre-check unavailable — guided commit aborted, nothing staged. ' +
+        `${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return false;
+  }
+  if (swept.findings.length > 0) {
+    write(
+      `Whisper pre-check found ${swept.findings.length} possible secret(s) — ` +
+        'guided commit aborted, nothing staged. Locations (values never shown):\n' +
+        swept.findings.map((hit) => `  ${hit.file}:${hit.line} (${hit.type})\n`).join('') +
+        'Fix or allowlist them (dw whisper scan / dw whisper allow), then re-run.\n',
+    );
+    return false;
+  }
+  write(
+    'Whisper pre-check clean' +
+      (swept.suppressed > 0 ? ` (${swept.suppressed} suppressed by allowlist)` : '') +
+      '.\n',
+  );
+
+  const message = (await askText('Commit message (empty aborts): ')).trim();
+  if (!message) {
+    write('Empty commit message — aborted, nothing staged or committed.\n');
+    return false;
+  }
+  const add = await git(repo, ['add', '-A'], options.env);
+  if (add.code !== 0) {
+    write(`git add -A failed — nothing committed.\n${add.stderr}`);
+    return false;
+  }
+  const commit = await git(repo, ['commit', '-m', message], options.env);
+  if (commit.code !== 0) {
+    write(
+      `git commit failed — changes are staged, nothing committed.\n${commit.stdout}${commit.stderr}`,
+    );
+    return false;
+  }
+  write(`Committed in ${repo}: ${message}\n${commit.stdout}`);
+
+  const summary = await repoSummary(repo);
+  if (summary.detached) {
+    write('Push refused: detached HEAD — sonic only pushes a branch to its upstream.\n');
+    return true;
+  }
+  if (!summary.hasRemote || summary.noUpstream) {
+    write(
+      `Push refused: branch ${summary.branch} has no upstream — ` +
+        'set one yourself (git push -u origin ' +
+        `${summary.branch}), sonic will not guess.\n`,
+    );
+    return true;
+  }
+  const push = await ask(`Push ${summary.branch} to its upstream now?`);
+  if (!push) {
+    write('Not pushed — commit stays local until you push.\n');
+    return true;
+  }
+  const pushed = await git(repo, ['push'], options.env);
+  if (pushed.code !== 0) {
+    write(`git push failed — commit is local.\n${pushed.stdout}${pushed.stderr}`);
+    return false;
+  }
+  write(`Pushed ${summary.branch} to its upstream.\n${pushed.stderr}`);
+  return true;
+}
+
 /**
  * Walk findings with a per-item yes/no, delegating to safe actions.
  * Findings without a safe fix are reported, never acted on.
@@ -682,6 +884,15 @@ export async function sonicFixFindings(
   const ask = options.ask ?? defaultAsk(write);
   let remaining = 0;
   for (const [index, finding] of findings.entries()) {
+    if (finding.fixKind === 'guided-commit') {
+      // The typed commit message is the yes; non-TTY prints commands.
+      const injected = options.actions?.['guided-commit'];
+      const addressed = injected
+        ? isTTY && (await injected(finding)) === 0
+        : await guidedCommit(finding, options);
+      if (!addressed) remaining += 1;
+      continue;
+    }
     if (!finding.fixKind) {
       write(`[${index + 1}] ${finding.title} — ${finding.fixLabel}\n`);
       remaining += 1;
@@ -729,6 +940,15 @@ const SONIC_HELP = [
   '               delegating to existing safe actions only: dw git',
   '               sync, dw angel snapshot, dw dalek exterminate',
   '               (dry-run preview first), dw cyberman upgrade.',
+  '               A dirty-repo finding offers a guided commit:',
+  '               changed files listed, Whisper pre-check on the',
+  '               repo (effective findings, allowlist respected;',
+  '               any finding aborts with locations), your typed',
+  '               commit message (empty aborts), git add -A +',
+  '               commit, then a separate yes/no push prompt',
+  '               (current branch to its upstream only; detached',
+  '               HEAD / no upstream refuses the push). Non-TTY',
+  '               prints the exact commands and changes nothing.',
   '               fix N acts on numbered finding N from a fresh scan',
   '               and refuses if it no longer matches. Mutating fixes',
   '               need a terminal yes; non-TTY refuses.',
@@ -739,7 +959,8 @@ const SONIC_HELP = [
   '               plus dw lan expect and the printed export update.',
   '',
   'Never auto-fixed: secrets (sonic only points), AWS/cloud changes,',
-  'committing a dirty worktree, force-push, merge, permanent delete.',
+  'force-push, merge, permanent delete. Sonic never commits without',
+  'your typed message, and never pushes without its own yes.',
   'Angel snapshots taken by sonic still run the Whisper secret',
   'pre-scan and ask an extra explicit yes if the source whispers.',
   'Repo root defaults to ~/Documents/Code (DW_SONIC_CODE_ROOT).',

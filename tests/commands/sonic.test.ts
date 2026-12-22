@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { LanReport } from '../../src/commands/lan.js';
+import { whisperLineHash } from '../../src/commands/whisper.js';
 import {
   renderFindings,
   sonicCommand,
@@ -34,10 +35,25 @@ async function makeRepo(name: string): Promise<string> {
   const repo = path.join(codeRoot, name);
   await mkdir(repo, { recursive: true });
   git(repo, ['init', '-b', 'main']);
+  git(repo, ['config', 'user.name', 'Test']);
+  git(repo, ['config', 'user.email', 'test@example.com']);
   await writeFile(path.join(repo, 'index.ts'), 'export const x = 1;\n');
   git(repo, ['add', '.']);
   git(repo, ['commit', '-m', 'init']);
   return repo;
+}
+
+function gitOut(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+/** Bare remote + upstream tracking for push tests. Returns bare path. */
+async function addBareRemote(repo: string): Promise<string> {
+  const bare = path.join(home, 'remote.git');
+  git(home, ['init', '--bare', '-b', 'main', bare]);
+  git(repo, ['remote', 'add', 'origin', bare]);
+  git(repo, ['push', '-u', 'origin', 'main']);
+  return bare;
 }
 
 function cleanLan(): LanReport {
@@ -112,8 +128,9 @@ describe('dw sonic scan', { timeout: 30_000 }, () => {
     expect(findings.map((f) => f.key)).toContain('git:alpha:dirty');
     expect(findings.map((f) => f.key)).toContain('git:alpha:no-remote');
     const dirty = findings.find((f) => f.key === 'git:alpha:dirty')!;
-    expect(dirty.fixKind).toBeUndefined();
-    expect(dirty.fixLabel).toContain('never commits');
+    expect(dirty.fixKind).toBe('guided-commit');
+    expect(dirty.repoPath).toBe(repo);
+    expect(dirty.fixLabel).toContain('guided commit');
 
     const rendered = renderFindings(findings, 'SONIC SCAN');
     expect(rendered).toContain('[1] (medium)');
@@ -326,5 +343,236 @@ describe('dw sonic fix', { timeout: 30_000 }, () => {
     writes = [];
     await sonicCommand(['scan', 'aws'], options());
     expect(writes.join('')).not.toContain('◉');
+  });
+});
+
+describe('dw sonic whisper allowlist (effective findings)', () => {
+  it('allowed findings raise no sonic finding; suppressed count rides along', async () => {
+    const repo = await makeRepo('alpha');
+    const leakLine = 'const bot = "123456789:' + 'A'.repeat(35) + '";';
+    await writeFile(path.join(repo, 'fixture.ts'), leakLine + '\n');
+    const configPath = path.join(home, 'whisper-allow.json');
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          { path: path.join(repo, 'fixture.ts'), line: 1, lineHash: whisperLineHash(leakLine) },
+        ],
+      }),
+    );
+    const { whisper: _injected, ...base } = options({
+      cwd: repo,
+      env: { HOME: home, DW_SONIC_CODE_ROOT: codeRoot, DW_WHISPER_ALLOW_CONFIG: configPath },
+    });
+    // Fully allowed: no diagnostics finding at all.
+    await expect(sonicScan({ kind: 'target', target: 'whisper' }, base)).resolves.toEqual([]);
+
+    // A second, unallowed leak: one finding, suppressed count in evidence.
+    await writeFile(path.join(repo, 'real.ts'), 'const key = "AKIA' + 'B'.repeat(16) + '";\n');
+    const findings = await sonicScan({ kind: 'target', target: 'whisper' }, base);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.key).toBe('diagnostics:whisper');
+    expect(findings[0]?.evidence).toContain('1 finding(s)');
+    expect(findings[0]?.evidence).toContain('1 suppressed by allowlist');
+  });
+
+  it('corrupt allowlist surfaces as a finding, never as clean', async () => {
+    const repo = await makeRepo('alpha');
+    const configPath = path.join(home, 'whisper-allow.json');
+    await writeFile(configPath, 'not json {');
+    const { whisper: _injected, ...base } = options({
+      cwd: repo,
+      env: { HOME: home, DW_SONIC_CODE_ROOT: codeRoot, DW_WHISPER_ALLOW_CONFIG: configPath },
+    });
+    const findings = await sonicScan({ kind: 'target', target: 'whisper' }, base);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.title).toBe('Whisper sweep unavailable');
+    expect(findings[0]?.evidence).toContain('corrupt');
+  });
+});
+
+describe('dw sonic guided commit', { timeout: 30_000 }, () => {
+  it('fix N on a dirty repo: lists files, Whisper-checks, commits with typed message', async () => {
+    const repo = await makeRepo('alpha');
+    await writeFile(path.join(repo, 'dirty.txt'), 'wip\n');
+    const before = gitOut(repo, ['rev-parse', 'HEAD']);
+    let pushAsked = false;
+    const code = await sonicCommand(
+      ['fix', '1'],
+      options({
+        isTTY: true,
+        askText: async () => 'add dirty file',
+        ask: async () => {
+          pushAsked = true;
+          return true;
+        },
+      }),
+    );
+    expect(code).toBe(0);
+    const text = writes.join('');
+    expect(text).toContain('Changed files');
+    expect(text).toContain('dirty.txt');
+    expect(text).toContain('Whisper pre-check clean');
+    expect(text).toContain('Committed');
+    // No remote/upstream: push refused with a message, never prompted.
+    expect(text).toContain('Push refused');
+    expect(text).toContain('no upstream');
+    expect(pushAsked).toBe(false);
+    expect(gitOut(repo, ['rev-parse', 'HEAD'])).not.toBe(before);
+    expect(gitOut(repo, ['log', '-1', '--format=%s'])).toBe('add dirty file');
+    expect(gitOut(repo, ['status', '--porcelain'])).toBe('');
+  });
+
+  it('Whisper findings abort before staging, with locations and no values', async () => {
+    const repo = await makeRepo('alpha');
+    const secret = 'AKIA' + 'B'.repeat(16);
+    await writeFile(path.join(repo, 'leak.ts'), `const key = "${secret}";\n`);
+    const before = gitOut(repo, ['rev-parse', 'HEAD']);
+    const { whisper: _injected, ...base } = options({
+      isTTY: true,
+      askText: async () => 'should not commit',
+    });
+    const findings = await sonicScan({ kind: 'repo', repoPath: repo }, base);
+    const dirty = findings.find((f) => f.key === 'git:alpha:dirty')!;
+    const remaining = await sonicFixFindings([dirty], base);
+    expect(remaining).toBe(1);
+    const text = writes.join('');
+    expect(text).toContain('Whisper pre-check found 1');
+    expect(text).toContain('leak.ts:1');
+    expect(text).toContain('nothing staged');
+    expect(text).not.toContain(secret);
+    expect(gitOut(repo, ['rev-parse', 'HEAD'])).toBe(before);
+    expect(gitOut(repo, ['diff', '--cached', '--name-only'])).toBe('');
+  });
+
+  it('allowlisted Whisper findings do not block the guided commit', async () => {
+    const repo = await makeRepo('alpha');
+    const leakLine = 'const bot = "123456789:' + 'A'.repeat(35) + '";';
+    await writeFile(path.join(repo, 'fixture.ts'), leakLine + '\n');
+    const configPath = path.join(home, 'whisper-allow.json');
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          { path: path.join(repo, 'fixture.ts'), line: 1, lineHash: whisperLineHash(leakLine) },
+        ],
+      }),
+    );
+    const { whisper: _injected, ...base } = options({
+      isTTY: true,
+      askText: async () => 'add fixture',
+      env: { HOME: home, DW_SONIC_CODE_ROOT: codeRoot, DW_WHISPER_ALLOW_CONFIG: configPath },
+    });
+    const findings = await sonicScan({ kind: 'repo', repoPath: repo }, base);
+    const dirty = findings.find((f) => f.key === 'git:alpha:dirty')!;
+    await expect(sonicFixFindings([dirty], base)).resolves.toBe(0);
+    expect(writes.join('')).toContain('suppressed by allowlist');
+    expect(gitOut(repo, ['log', '-1', '--format=%s'])).toBe('add fixture');
+  });
+
+  it('empty commit message aborts with nothing staged', async () => {
+    const repo = await makeRepo('alpha');
+    await writeFile(path.join(repo, 'dirty.txt'), 'wip\n');
+    const before = gitOut(repo, ['rev-parse', 'HEAD']);
+    const findings = await sonicScan({ kind: 'repo', repoPath: repo }, options());
+    const dirty = findings.find((f) => f.key === 'git:alpha:dirty')!;
+    const remaining = await sonicFixFindings(
+      [dirty],
+      options({ isTTY: true, askText: async () => '   ' }),
+    );
+    expect(remaining).toBe(1);
+    expect(writes.join('')).toContain('Empty commit message');
+    expect(gitOut(repo, ['rev-parse', 'HEAD'])).toBe(before);
+    expect(gitOut(repo, ['diff', '--cached', '--name-only'])).toBe('');
+    expect(gitOut(repo, ['status', '--porcelain'])).toContain('dirty.txt');
+  });
+
+  it('push yes pushes current branch to upstream (bare remote); push no keeps it local', async () => {
+    const repo = await makeRepo('alpha');
+    const bare = await addBareRemote(repo);
+    await writeFile(path.join(repo, 'one.txt'), 'one\n');
+    let findings = await sonicScan({ kind: 'repo', repoPath: repo }, options());
+    let dirty = findings.find((f) => f.key === 'git:alpha:dirty')!;
+    await expect(
+      sonicFixFindings(
+        [dirty],
+        options({ isTTY: true, askText: async () => 'one', ask: async () => false }),
+      ),
+    ).resolves.toBe(0);
+    expect(writes.join('')).toContain('Not pushed');
+    expect(gitOut(bare, ['log', '-1', '--format=%s', 'main'])).toBe('init');
+    expect(gitOut(repo, ['log', '-1', '--format=%s'])).toBe('one');
+
+    writes = [];
+    await writeFile(path.join(repo, 'two.txt'), 'two\n');
+    findings = await sonicScan({ kind: 'repo', repoPath: repo }, options());
+    dirty = findings.find((f) => f.key === 'git:alpha:dirty')!;
+    const questions: string[] = [];
+    await expect(
+      sonicFixFindings(
+        [dirty],
+        options({
+          isTTY: true,
+          askText: async () => 'two',
+          ask: async (question) => {
+            questions.push(question);
+            return true;
+          },
+        }),
+      ),
+    ).resolves.toBe(0);
+    expect(questions).toEqual(['Push main to its upstream now?']);
+    expect(writes.join('')).toContain('Pushed main to its upstream');
+    expect(gitOut(bare, ['log', '-1', '--format=%s', 'main'])).toBe('two');
+  });
+
+  it('detached HEAD commits but push is refused', async () => {
+    const repo = await makeRepo('alpha');
+    git(repo, ['checkout', '--detach', 'HEAD']);
+    await writeFile(path.join(repo, 'dirty.txt'), 'wip\n');
+    const findings = await sonicScan({ kind: 'repo', repoPath: repo }, options());
+    const dirty = findings.find((f) => f.key === 'git:alpha:dirty')!;
+    await expect(
+      sonicFixFindings(
+        [dirty],
+        options({
+          isTTY: true,
+          askText: async () => 'detached work',
+          ask: async () => {
+            throw new Error('push must not be prompted on detached HEAD');
+          },
+        }),
+      ),
+    ).resolves.toBe(0);
+    expect(writes.join('')).toContain('Push refused: detached HEAD');
+    expect(gitOut(repo, ['log', '-1', '--format=%s'])).toBe('detached work');
+  });
+
+  it('non-TTY prints exact commands and changes nothing', async () => {
+    const repo = await makeRepo('alpha');
+    await writeFile(path.join(repo, 'dirty.txt'), 'wip\n');
+    const before = gitOut(repo, ['rev-parse', 'HEAD']);
+    const findings = await sonicScan({ kind: 'repo', repoPath: repo }, options());
+    const dirty = findings.find((f) => f.key === 'git:alpha:dirty')!;
+    const remaining = await sonicFixFindings([dirty], options({ isTTY: false }));
+    expect(remaining).toBe(1);
+    const text = writes.join('');
+    expect(text).toContain('Nothing was changed');
+    expect(text).toContain(`git -C '${repo}' status --short`);
+    expect(text).toContain(`dw whisper scan '${repo}'`);
+    expect(text).toContain(`git -C '${repo}' add -A`);
+    expect(text).toContain(`git -C '${repo}' commit -m '<your commit message>'`);
+    expect(text).toContain(`git -C '${repo}' push`);
+    expect(gitOut(repo, ['rev-parse', 'HEAD'])).toBe(before);
+    expect(gitOut(repo, ['status', '--porcelain'])).toContain('dirty.txt');
+  });
+
+  it('clean repo raises no dirty finding', async () => {
+    const repo = await makeRepo('alpha');
+    await addBareRemote(repo);
+    const findings = await sonicScan({ kind: 'repo', repoPath: repo }, options());
+    expect(findings).toEqual([]);
   });
 });

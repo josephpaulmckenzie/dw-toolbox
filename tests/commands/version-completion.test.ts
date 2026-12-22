@@ -50,12 +50,14 @@ describe('dw version + completion', () => {
     }
   });
 
-  it('usage mentions --version; help aliases count is 58', async () => {
+  it('usage mentions --version; help aliases count is 60', async () => {
     const usage = await runCli(['--help']);
     expect(usage.stdout).toContain('dw --version');
     expect(usage.stdout).toContain('completion zsh|bash|install');
+    expect(usage.stdout).toContain('update [--check]');
+    expect(usage.stdout).toContain('release [patch|minor|major]');
     const aliases = await runCli(['help', 'aliases']);
-    expect(aliases.stdout).toContain('58 canonical leaf commands');
+    expect(aliases.stdout).toContain('60 canonical leaf commands');
   });
 
   it('zsh and bash scripts cover commands, families, aliases, jobs, LAN names', async () => {
@@ -65,6 +67,8 @@ describe('dw version + completion', () => {
       for (const name of [
         ...Object.keys(completionFamilies),
         'companion',
+        'update',
+        'release',
         'completion',
         'dalek',
         'angel',

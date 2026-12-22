@@ -41,6 +41,8 @@ export const completionSingles: readonly string[] = [
   'sonic',
   'master',
   'companion',
+  'update',
+  'release',
   'completion',
   'deploy',
   'docker',
@@ -111,14 +113,16 @@ export const completionAliases: readonly string[] = [
 /** Subcommands for roster/structured commands. */
 export const completionSubcommands: Readonly<Record<string, readonly string[]>> = {
   dalek: ['scan', 'exterminate'],
-  angel: ['snapshot', 'list', 'verify', 'restore'],
-  whisper: ['scan'],
+  angel: ['snapshot', 'list', 'verify', 'restore', 'prune'],
+  whisper: ['scan', 'allow', 'allowed', 'disallow'],
   tardis: ['back'],
   cyberman: ['status', 'open', 'upgrade'],
   sonic: ['scan', 'fix', 'angel', 'dalek', 'cyberman', 'tardis', 'whisper', 'doctor', 'lan'],
-  master: ['list', 'enable', 'disable', 'run', 'log'],
+  master: ['list', 'enable', 'disable', 'run', 'log', 'notify'],
   lan: ['check', 'list', 'expect'],
   completion: ['zsh', 'bash', 'install'],
+  update: ['--check'],
+  release: ['patch', 'minor', 'major', '--yes'],
   novnc: ['start', 'stop', 'restart', 'status', 'open', 'logs', 'config', 'password', 'shell'],
   mcp: ['start', 'stop', 'status', 'restart'],
   help: ['aliases'],
@@ -132,6 +136,9 @@ export const completionMasterJobs: readonly string[] = [
   'doctor-checkup',
   'sonic-scan',
 ];
+
+/** Master notify subcommands. */
+export const completionMasterNotify: readonly string[] = ['on', 'off', 'status', 'test'];
 
 /** Built-in LAN device names. */
 export const completionLanNames: readonly string[] = ['mac', 'moto', 'bulb', 'iphone', 'gateway'];
@@ -161,7 +168,7 @@ function zshScript(): string {
   for (const [command, subs] of Object.entries(completionSubcommands)) {
     if (command === 'master') {
       lines.push(
-        `    master) if (( CURRENT == 3 )); then _values 'master command' ${subs.join(' ')}; else _values 'master job' ${completionMasterJobs.join(' ')}; fi ;;`,
+        `    master) if (( CURRENT == 3 )); then _values 'master command' ${subs.join(' ')}; elif [[ \${words[3]} == notify ]]; then _values 'master notify' ${completionMasterNotify.join(' ')} --endpoint --clear-endpoint; else _values 'master job' ${completionMasterJobs.join(' ')}; fi ;;`,
       );
     } else if (command === 'lan') {
       lines.push(
@@ -182,7 +189,7 @@ function bashScript(): string {
   const subCases = Object.entries(completionSubcommands)
     .map(([command, subs]) => {
       if (command === 'master') {
-        return `    master) if [[ $cword -eq 2 ]]; then words="${subs.join(' ')}"; else words="${completionMasterJobs.join(' ')}"; fi ;;`;
+        return `    master) if [[ $cword -eq 2 ]]; then words="${subs.join(' ')}"; elif [[ \${COMP_WORDS[2]} == notify ]]; then words="${completionMasterNotify.join(' ')} --endpoint --clear-endpoint"; else words="${completionMasterJobs.join(' ')}"; fi ;;`;
       }
       if (command === 'lan') {
         return `    lan) if [[ $cword -eq 2 ]]; then words="${subs.join(' ')}"; else words="${completionLanNames.join(' ')}"; fi ;;`;
