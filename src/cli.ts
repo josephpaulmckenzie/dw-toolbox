@@ -49,6 +49,8 @@ import { sonicCommand } from './commands/sonic.js';
 import { masterCommand } from './commands/master.js';
 import { lanCommand } from './commands/lan.js';
 import { companionCommand } from './commands/companion.js';
+import { completionCommand } from './commands/completion.js';
+import { versionCommand } from './commands/version.js';
 import { commandAliases, resolveCommandAlias } from './commands/roster-aliases.js';
 import { sourceBackup, dataBackup, dataVerify, dataRestoreDrill } from './commands/backup.js';
 import {
@@ -97,7 +99,7 @@ const families: Readonly<Record<string, readonly string[]>> = {
 /**
  * Old one-word names are permanent aliases for the canonical two-word
  * names: they route identically, with no deprecation warning, and do not
- * inflate the 57 canonical leaf-command count. See `dw help aliases`.
+ * inflate the 58 canonical leaf-command count. See `dw help aliases`.
  */
 const legacyAliases: Readonly<Record<string, string>> = {
   status: 'git status',
@@ -236,6 +238,7 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   sonic: () => sonicCommand(args),
   master: () => masterCommand(args),
   companion: () => companionCommand(args),
+  completion: () => completionCommand(args),
   'project snapshot': () => snapshotCommand(projectArgument()),
   'backup verify': () => backupVerifyCommand(args[0] ?? ''),
   'cleanup preview': () => cleanupPreview(projectArgument()),
@@ -292,6 +295,7 @@ const helpRows = [
   ['sonic scan|fix|<target>', 'Sonic screwdriver: numbered findings, fix with a yes each'],
   ['master list|enable|disable', 'The Master: scheduler — always watching, roster jobs on time'],
   ['companion [--dry-run]', 'First-run onboarding: checks, host exports, master jobs, LAN pins'],
+  ['completion zsh|bash|install', 'Shell completion scripts + zsh install'],
   ['project test [PATH]', 'Run project checks in sequence'],
   ['project preflight [PATH]', 'Check repository readiness and prerequisites'],
   ['git release-check [PATH]', 'Review release readiness against origin/main'],
@@ -357,6 +361,7 @@ function usage(): void {
         'sonic',
         'master',
         'companion',
+        'completion',
         'project test',
         'project preflight',
         'git release-check',
@@ -437,6 +442,7 @@ function usage(): void {
     'Usage: dw COMMAND [ARGUMENTS]',
     '       dw help [COMMAND]',
     '       dw COMMAND --help',
+    '       dw --version',
     '       dw git|project|test|backup|data|cleanup|mac|node|aws --help   (command families)',
     '',
     'Project path resolution: explicit PATH, then CV_PROJECT_DIR, then current directory.',
@@ -513,6 +519,13 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Usage: dw companion [--dry-run]',
     'First-run onboarding for a fresh clone of the public dw-toolbox repo. Checks Node >= 24, git present, and the dw test self route, explains the DW_TARDIS_PHONE_HOST / DW_TARDIS_SERVER_HOST / DW_TARDIS_MAC_AGENT_HOST LAN host exports, then offers setup one item at a time, each needing its own terminal yes: append missing exports to ~/.zprofile (prompted values with dw lan pin defaults; existing export lines are never overwritten or duplicated), enable Master scheduler jobs chosen from the allowlist (delegated to dw master enable), and pin LAN devices (delegated to dw lan expect).',
     'Non-TTY runs and --dry-run print the plan only and change nothing. Companion never commits, pushes, or enables a schedule by itself. Exit 0 when the walkthrough completes (failed checks are reported, not fatal); unknown arguments exit 2. TARDIS-door portrait in help only; runs clean.',
+  ],
+  completion: [
+    'Usage: dw completion zsh',
+    '       dw completion bash',
+    '       dw completion install',
+    'Shell completion for dw. dw completion zsh and dw completion bash print a completion script covering canonical commands, families and members, permanent aliases, roster subcommands, Master jobs, and LAN device names.',
+    'dw completion install writes the zsh script to ~/.zsh/completions/_dw atomically and prints the fpath/compinit snippet to add to ~/.zshrc by hand — it never edits ~/.zshrc itself. Unknown arguments exit 2.',
   ],
   'project test': [
     'Usage: dw project test [PROJECT_PATH]',
@@ -750,7 +763,7 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
   ],
   'test self': [
     'Usage: dw test self',
-    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 57 command help routes without requiring source or test files.',
+    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 58 command help routes without requiring source or test files.',
     'The separate test integration and test hardening commands require a source checkout; packaged installs exclude test files.',
     'Alias: dw self-test (permanent).',
   ],
@@ -850,7 +863,7 @@ function printAliases(): void {
     '',
     'Old names are permanent aliases: they route identically to the canonical',
     'two-word names, with no deprecation warning, and do not add to the',
-    '57 canonical leaf commands.',
+    '58 canonical leaf commands.',
     '',
   ];
   for (const [oldName, canonical] of Object.entries(legacyAliases)) {
@@ -887,6 +900,9 @@ async function dispatch(): Promise<number> {
   if (!command || ['--help', '-h'].includes(command)) {
     usage();
     return 0;
+  }
+  if (['--version', '-V', 'version'].includes(command)) {
+    return versionCommand();
   }
 
   if (command === 'help') {
@@ -927,6 +943,8 @@ async function dispatch(): Promise<number> {
     if (topic === 'master') return masterCommand(['--help']);
     if (topic === 'lan') return lanCommand(['--help']);
     if (topic === 'companion') return companionCommand(['--help']);
+    if (topic === 'completion') return completionCommand(['--help']);
+    if (topic === 'version') return versionCommand();
     if (topic === 'novnc') return noVncCommand(['--help']);
     if (topic === 'mcp') return mcpCommand(['--help']);
     if (topic === 'deploy') {
@@ -991,6 +1009,7 @@ async function dispatch(): Promise<number> {
     'master',
     'lan',
     'companion',
+    'completion',
   ].includes(command);
   if (!ownsHelp && (args.includes('--help') || args.includes('-h'))) {
     if (printCommandHelp(command)) return 0;

@@ -1,5 +1,7 @@
 # DW Toolbox
 
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg) ![Node >= 24](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg) ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
+
 **A personal TypeScript CLI — the Doctor Who edition (formerly `cv`).**
 
 DW Toolbox is the TypeScript migration of a Collector's Vault command
@@ -82,7 +84,7 @@ it with `ln -sf "$PWD/dist/cli.js" ~/bin/dw` if it ever goes missing.
 that global developer link with `npm unlink -g dw-toolbox`. The legacy Bash
 launcher is preserved separately as `~/bin/cv-bash`.
 
-Packed installs contain the compiled runtime and operator documentation, not the TypeScript source or test suite. The `prepack` hook rebuilds `dist`; packaged `dw test self` validates all 57 command help routes. Focused integration and hardening test commands remain source-checkout-only.
+Packed installs contain the compiled runtime and operator documentation, not the TypeScript source or test suite. The `prepack` hook rebuilds `dist`; packaged `dw test self` validates all 58 command help routes. Focused integration and hardening test commands remain source-checkout-only.
 
 Use `dw` for the TypeScript CLI. Use `cv-bash` only when comparing against or temporarily falling back to the preserved Bash implementation.
 
@@ -116,7 +118,26 @@ diagnoses, sonic fixes, Master schedules, companion onboards.
 dw COMMAND [ARGUMENTS]
 dw help
 dw COMMAND --help
+dw --version
 ```
+
+`dw --version` (also `dw version`) prints the version from
+`package.json`, the single source of truth:
+`dw-toolbox 1.0.0 (Doctor Who edition)`. It is a meta route like
+`dw help` and does not count as a leaf command.
+
+### Shell completion
+
+```sh
+dw completion zsh       # print the zsh completion script
+dw completion bash      # print the bash completion script
+dw completion install   # write ~/.zsh/completions/_dw
+```
+
+Completion covers canonical commands, families and members, permanent
+aliases, roster subcommands, Master jobs, and LAN device names.
+`install` writes atomically and prints the `fpath`/`compinit` snippet
+to add to `~/.zshrc` by hand — it never edits `~/.zshrc` itself.
 
 Some commands own their own option parser and provide more detailed help than the generic dispatcher.
 
@@ -158,7 +179,7 @@ the test family and `dw test --help` shows that family; likewise
 are the backup family and `dw backup --help` shows that family. Roster
 aliases work too: `dw daleks`, `dw angels`, `dw whisperman`,
 `dw whispermen`, and `dw cybermen` route to the canonical commands
-(aliases don't inflate the 57 canonical leaf-command count). Roster portraits show in
+(aliases don't inflate the 58 canonical leaf-command count). Roster portraits show in
 help only (`dw dalek --help`, `dw cyberman --help`, …); command
 execution runs without art. `--quiet` / `--no-animation` are still
 accepted. The TARDIS materialization is the exception — that
@@ -173,6 +194,7 @@ animation is the command itself.
 | sonic scan\|fix\|<target>              | Sonic screwdriver: numbered findings, fix with a yes each       |
 | master list\|enable\|disable\|run\|log | The Master: scheduler — roster jobs on LaunchAgent schedules    |
 | companion [--dry-run]                  | First-run onboarding: checks, host exports, Master jobs, pins   |
+| completion zsh\|bash\|install          | Shell completion scripts; install writes zsh completion         |
 | project snapshot [PROJECT_PATH]        | Private diagnostic snapshot                                     |
 | project preflight [PROJECT_PATH]       | Project readiness and required tooling                          |
 | project test [PROJECT_PATH]            | Run supported project verification scripts                      |

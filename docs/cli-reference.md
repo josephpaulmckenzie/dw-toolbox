@@ -160,6 +160,26 @@ not fatal); unknown arguments exit 2. TARDIS-door portrait in help
 only; runs clean.
 ```
 
+### completion
+
+```text
+Usage: dw completion zsh
+       dw completion bash
+       dw completion install
+
+Shell completion for dw. dw completion zsh and dw completion bash
+print a completion script covering canonical commands, families and
+members, permanent aliases, roster subcommands, Master jobs, and LAN
+device names. dw completion install writes the zsh script to
+~/.zsh/completions/_dw atomically and prints the fpath/compinit
+snippet to add to ~/.zshrc by hand — it never edits ~/.zshrc itself.
+Unknown arguments exit 2.
+
+dw --version (also dw version) prints the version from package.json,
+the single source of truth: dw-toolbox 1.0.0 (Doctor Who edition).
+It is a meta route like dw help, not a leaf command.
+```
+
 ### project test
 
 ```text
@@ -607,7 +627,7 @@ Review the report before sharing. It is not a database backup and does not inclu
 ```text
 Usage: dw test self
 
-In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 57 command help routes without requiring source or test files.
+In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 58 command help routes without requiring source or test files.
 
 The separate test integration and test hardening commands require a source checkout; packaged installs report this clearly because test files are excluded.
 

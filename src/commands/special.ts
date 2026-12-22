@@ -593,6 +593,7 @@ export async function toolkitSelfTest(): Promise<number> {
     'sonic',
     'master',
     'companion',
+    'completion',
     'project test',
     'project preflight',
     'git release-check',
@@ -735,6 +736,17 @@ export async function toolkitSelfTest(): Promise<number> {
         return 1;
       }
     }
+    try {
+      const version = await commandOutput(process.execPath, [cliPath, '--version'], root);
+      if (!version.startsWith('dw-toolbox ')) throw new Error('version line missing');
+    } catch (error) {
+      process.stderr.write(
+        'Packaged CLI version route failed: ' +
+          (error instanceof Error ? error.message : String(error)) +
+          '\n',
+      );
+      return 1;
+    }
     process.stdout.write(
       'Packaged CLI self-test PASSED (' +
         required.length +
@@ -793,6 +805,10 @@ export async function toolkitSelfTest(): Promise<number> {
         missingAliases.map(([oldName, canonical]) => oldName + ' -> ' + canonical).join(', ') +
         '\n',
     );
+    return 1;
+  }
+  if (!/['"]--version['"]/.test(source)) {
+    process.stderr.write('Missing CLI version route: dw --version\n');
     return 1;
   }
   const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')) as {
