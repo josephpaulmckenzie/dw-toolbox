@@ -1,7 +1,7 @@
 {
   "name": "dw-toolbox",
   "version": "1.0.0",
-  "description": "DW Toolbox \u2014 Doctor Who edition TypeScript CLI (formerly cv): project/Git ops, diagnostics, backups, Dalek cleanup, Weeping Angel snapshots, Whisper Men secret scan, TARDIS materialization, Cyberman device control, sonic screwdriver point-and-buzz fixer.",
+  "description": "DW Toolbox \u2014 Doctor Who edition TypeScript CLI (formerly cv): project/Git ops, diagnostics, backups, Dalek cleanup, Weeping Angel snapshots, Whisper Men secret scan, TARDIS materialization, Cyberman device control, sonic screwdriver point-and-buzz fixer, Master scheduler.",
   "type": "module",
   "engines": {
     "node": ">=24.0.0"

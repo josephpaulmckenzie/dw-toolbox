@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  extractCommandCenterVersion,
   renderStatusBoard,
   renderTardisFrame,
   synthesizeWheezeWav,
@@ -159,6 +160,23 @@ describe('tardis materialization', () => {
     expect(text).toContain('Usage: dw tardis');
     expect(text).toContain('dw tardis back');
     expect(text).toContain('DW_TARDIS_PHONE_HOST');
+  });
+});
+
+describe('Command Center version extraction', () => {
+  it('prefers the labeled version over earlier version-like numbers', () => {
+    // Regression: dw tardis reported v1.8.9 while Command Center v1.10.7
+    // was running, because an earlier asset/update string matched first.
+    const body =
+      '<script>const lib = "1.8.9";</script>' +
+      '<button title="About: Command Center v1.10.7 — localhost only"></button>' +
+      "<script>alert('Cyberman Command Center v1.10.7')</script>";
+    expect(extractCommandCenterVersion(body)).toBe('1.10.7');
+  });
+
+  it('falls back to a generic version and returns undefined when absent', () => {
+    expect(extractCommandCenterVersion('serving v2.3.4 now')).toBe('2.3.4');
+    expect(extractCommandCenterVersion('no version here')).toBeUndefined();
   });
 });
 

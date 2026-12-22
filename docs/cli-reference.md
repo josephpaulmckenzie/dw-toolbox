@@ -94,6 +94,45 @@ defaults to ~/Documents/Code (DW_SONIC_CODE_ROOT). Portrait in help
 only; sonic runs clean, no sound or animation.
 ```
 
+### master
+
+```text
+Usage: dw master list
+       dw master enable <job> [--daily HH:MM|--weekly DAY HH:MM|--every Nh] [--force-secrets]
+       dw master disable <job>
+       dw master run <job> [--scheduled]
+       dw master log [job]
+
+The Master — scheduler. Always watching, always scheming; the drums
+are a heartbeat schedule. The Doctor diagnoses, sonic fixes, the
+Master makes the roster do its jobs on time.
+
+Jobs (allowlist only — no arbitrary commands, no scheduled git
+sync/push ever):
+  angel-snapshot   Weeping Angel snapshot of ~/Documents/Code (default
+                   weekly Sunday 03:00; the only scheduled mutating job)
+  dalek-scan       Dalek junk scan, report only (default daily 09:00)
+  whisper-scan     Whisper secret sweep of ~/Documents/Code (daily 09:05)
+  doctor-checkup   Doctor roster checkup with verdict (daily 09:10)
+  sonic-scan       Sonic read-only findings scan (daily 09:15)
+
+enable writes ~/Library/LaunchAgents/com.joseph.dw-master.<job>.plist
+and launchctl-bootstraps it, printing exactly what will run and when.
+Nothing is enabled by default or by the installer. disable boots the
+agent out and removes the plist. run executes a job now in the
+foreground (the LaunchAgent invokes the same path with --scheduled).
+list shows schedule, enabled state, and last run/result; log tails
+run history. Unknown job/subcommand exits 2 listing the jobs.
+
+angel-snapshot keeps its Whisper secret pre-scan: a scheduled snapshot
+aborts if the source whispers, unless the job was enabled with
+--force-secrets explicitly (recorded in config). dalek-scan never
+exterminates on schedule. State: ~/Library/Application
+Support/dw-toolbox/master.json (0600, atomic writes); logs
+~/Library/Logs/dw-toolbox/master-<job>.log. Off macOS, enable writes
+the plist only and says so. Portrait in help only; runs clean.
+```
+
 ### project test
 
 ```text
@@ -491,7 +530,7 @@ Review the report before sharing. It is not a database backup and does not inclu
 ```text
 Usage: dw test self
 
-In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 54 command help routes without requiring source or test files.
+In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 55 command help routes without requiring source or test files.
 
 The separate test integration and test hardening commands require a source checkout; packaged installs report this clearly because test files are excluded.
 

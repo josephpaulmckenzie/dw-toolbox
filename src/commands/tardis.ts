@@ -208,6 +208,16 @@ function tcpCheck(host: string, port: number): Promise<boolean> {
 }
 
 /**
+ * Extract the Command Center version from its dashboard body. The page
+ * carries other version-like numbers (assets, update notices) that can
+ * appear earlier, so prefer the labeled "Command Center vX.Y.Z" string
+ * the dashboard itself serves; fall back to the first generic match.
+ */
+export function extractCommandCenterVersion(body: string): string | undefined {
+  return body.match(/Command Center v(\d+\.\d+\.\d+)/)?.[1] ?? body.match(/v?(\d+\.\d+\.\d+)/)?.[1];
+}
+
+/**
  * Command Center probe: any HTTP response (including 403) means it is
  * alive. Reads a bounded slice of the body only to look for a version
  * string it already serves; no auth, no invented endpoints.
@@ -217,10 +227,10 @@ function commandCenterCheck(host: string, port: number): Promise<{ ok: boolean; 
     const request = http.get({ host, port, path: '/', timeout: CHECK_TIMEOUT_MS }, (response) => {
       let body = '';
       response.on('data', (chunk: Buffer) => {
-        if (body.length < 65536) body += chunk.toString('utf8');
+        if (body.length < 262144) body += chunk.toString('utf8');
       });
       response.on('end', () => {
-        const version = body.match(/v?(\d+\.\d+\.\d+)/)?.[1];
+        const version = extractCommandCenterVersion(body);
         resolve({
           ok: true,
           detail:

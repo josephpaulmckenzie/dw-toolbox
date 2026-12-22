@@ -6,7 +6,7 @@
  * Colored only on a TTY; piped help gets plain text.
  */
 
-export type BannerKind = 'dalek' | 'angel' | 'whisper' | 'cyberman' | 'sonic';
+export type BannerKind = 'dalek' | 'angel' | 'whisper' | 'cyberman' | 'sonic' | 'master';
 
 const DALEK_LINES = [
   '          EXTERMINATE!',
@@ -85,7 +85,25 @@ const SONIC_LINES = [
   '         \\___/',
 ] as const;
 
+// The Master, hand-drawn simple: goatee, high collar, umbrella, always watching.
+const MASTER_LINES = [
+  '        .-~~~~~~~-.',
+  "      .'  _     _  '.",
+  '     |   (o)   (o)   |',
+  '     |       ^       |',
+  '      \\   \\_____/   /',
+  "       '.    \\|/    .'",
+  '         \\   | |   /',
+  '      ____\\  |_|  /____',
+  '     /    \\_____/    \\  __',
+  '    |  THE MASTER     |/  |',
+  '     \\_______________/   |',
+  '                         |',
+  '                        _|_',
+] as const;
+
 const BANNERS: Record<BannerKind, { lines: readonly string[]; color: string }> = {
+  master: { lines: MASTER_LINES, color: '\x1b[35m' }, // scheming magenta
   sonic: { lines: SONIC_LINES, color: '\x1b[36m' }, // sonic blue
   dalek: { lines: DALEK_LINES, color: '\x1b[33m' }, // bronze
   angel: { lines: ANGEL_LINES, color: '\x1b[2;37m' }, // weathered stone
