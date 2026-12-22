@@ -1,6 +1,6 @@
 {
   "name": "dw-toolbox",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "DW Toolbox \u2014 Doctor Who edition TypeScript CLI (formerly cv): project/Git ops, diagnostics, backups, Dalek cleanup, Weeping Angel snapshots, Whisper Men secret scan, TARDIS materialization, Cyberman device control, sonic screwdriver point-and-buzz fixer, Master scheduler, LAN pinned-device check, companion first-run onboarding, self-update, dry-run-first release cutter.",
   "type": "module",
   "engines": {
