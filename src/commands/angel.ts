@@ -13,6 +13,8 @@ import { runProcess } from '../core/process.js';
 import { spawn } from 'node:child_process';
 import { formatBytes } from './dalek.js';
 import { helpWithPortrait } from './banners.js';
+import { whisperScan, type WhisperFinding } from './whisper.js';
+import { createInterface } from 'node:readline/promises';
 
 export interface AngelManifest {
   name: string;
@@ -29,6 +31,19 @@ export interface AngelOptions {
   home?: string;
   now?: Date;
   snapshotDir?: string;
+  /**
+   * Proceed even if the Whisper secret pre-scan finds possible secrets in
+   * the snapshot source. For scripts: non-interactive snapshots with
+   * findings abort unless this is set (--force-secrets on the CLI).
+   */
+  forceSecrets?: boolean;
+  /** Force TTY behavior for the secret warning prompt (tests). */
+  isTTY?: boolean;
+  /** Inject the yes/no prompt for the secret warning (tests). */
+  ask?: (question: string) => Promise<boolean>;
+  /** Inject the Whisper pre-scan (tests). */
+  whisper?: (target: string) => Promise<WhisperFinding[]>;
+  write?: (text: string) => void;
 }
 
 const EXCLUDED_DIRS = new Set(['node_modules', 'dist', '.next', 'coverage', '.cache']);
@@ -91,6 +106,43 @@ export async function angelSnapshot(
   const sourceInfo = await stat(source).catch(() => undefined);
   if (!sourceInfo?.isDirectory()) {
     throw new Error(`Snapshot source is not a directory: ${source}`);
+  }
+  // Secret pre-scan: snapshots are unencrypted tarballs, so never silently
+  // archive possible leaked secrets. Warn with the count (values never
+  // shown) and require an explicit extra yes; non-interactive runs abort
+  // unless --force-secrets was given.
+  const write = options.write ?? ((text: string) => void process.stdout.write(text));
+  const whispered = await (options.whisper ? options.whisper(source) : whisperScan(source)).catch(
+    () => [] as WhisperFinding[],
+  );
+  if (whispered.length > 0 && !options.forceSecrets) {
+    write(
+      `WARNING: Whisper Men found ${whispered.length} possible leaked secret(s) in ${source}.\n` +
+        'Angel snapshots are unencrypted — the archive would contain them. ' +
+        'Values withheld; run dw whisper scan for locations.\n',
+    );
+    const isTTY = options.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (!isTTY) {
+      throw new Error(
+        'Snapshot aborted: possible secrets in source and no terminal to confirm. ' +
+          'Re-run interactively, or pass --force-secrets to proceed anyway.',
+      );
+    }
+    const ask =
+      options.ask ??
+      (async (question: string): Promise<boolean> => {
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          const answer = await rl.question(`${question} [y/N] `);
+          return /^y(es)?$/i.test(answer.trim());
+        } finally {
+          rl.close();
+        }
+      });
+    const confirmed = await ask('Snapshot anyway, secrets and all?');
+    if (!confirmed) {
+      throw new Error('Snapshot aborted at the secret warning. Nothing was archived.');
+    }
   }
   const root = snapshotRoot(options);
   await mkdir(root, { recursive: true });
@@ -173,14 +225,19 @@ export async function angelVerify(
 }
 
 const ANGEL_HELP = [
-  'Usage: dw angel snapshot [PATH] [--quiet]',
+  'Usage: dw angel snapshot [PATH] [--force-secrets] [--quiet]',
   '       dw angel list [--quiet]',
   '       dw angel verify [NAME]',
   '       dw angel restore [NAME]',
   '',
   "Weeping Angels — backup snapshots. Don't blink.",
   '',
-  'snapshot [PATH]  Timestamped tar.gz snapshot of PATH (default',
+  'snapshot [PATH]  Whisper secret pre-scan first: if possible secrets',
+  '                 are found in the source, warns with the count and',
+  '                 requires an explicit yes (snapshots are',
+  '                 unencrypted); non-interactive runs abort unless',
+  '                 --force-secrets is given. Then a timestamped tar.gz',
+  '                 snapshot of PATH (default',
   '                 ~/Documents/Code) into',
   '                 ~/Documents/Archive/angel-snapshots/, with a manifest',
   '                 (file count, bytes, sha256). Excludes node_modules,',
@@ -205,10 +262,20 @@ export async function angelCommand(args: string[], options: AngelOptions = {}): 
     return 0;
   }
   if (subcommand === 'snapshot') {
-    await angelSnapshot(
-      rest.find((arg) => arg !== '--quiet' && arg !== '--no-animation'),
-      options,
+    const positional = rest.filter(
+      (arg) => arg !== '--quiet' && arg !== '--no-animation' && arg !== '--force-secrets',
     );
+    const unknown = positional.filter((arg) => arg.startsWith('-'));
+    if (unknown.length > 0 || positional.length > 1) {
+      process.stderr.write(
+        `Unknown angel snapshot argument(s): ${rest.join(' ')}\n${ANGEL_HELP}\n`,
+      );
+      return 2;
+    }
+    await angelSnapshot(positional[0], {
+      ...options,
+      forceSecrets: options.forceSecrets ?? rest.includes('--force-secrets'),
+    });
     return 0;
   }
   if (subcommand === 'list') {

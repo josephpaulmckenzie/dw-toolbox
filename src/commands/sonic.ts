@@ -1,0 +1,712 @@
+/**
+ * Sonic screwdriver — point-and-buzz. The Doctor diagnoses; sonic acts.
+ *
+ * `dw sonic scan [SCOPE]` is read-only: numbered findings across the five
+ * toolbox categories (git, aws, system, backup, diagnostics), each with
+ * severity, evidence, and the fix named. `dw sonic fix [N|SCOPE]` walks
+ * findings with a per-item yes/no and delegates to existing safe actions
+ * only (git sync, angel snapshot, dalek exterminate, cyberman upgrade).
+ * `dw sonic <target>` diagnoses one thing — a repo, angel, dalek,
+ * cyberman, tardis, whisper, doctor — and offers its fixes on the spot.
+ *
+ * Never auto-fixed: secrets (point only), AWS/cloud changes, committing a
+ * dirty worktree, force-push, merge, permanent delete. Mutating fixes
+ * require a TTY yes; non-TTY refuses with a clear message.
+ *
+ * Exit codes: scan 0 = no findings, 1 = findings; fix 0; unknown
+ * target/scope 2. Portrait shows in help only; runs are clean.
+ */
+import { execFile } from 'node:child_process';
+import { access, constants, readdir, statfs } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { promisify } from 'node:util';
+import { syncProject } from '../core/sync.js';
+import { findExecutable } from '../core/executable.js';
+import { commandOutput } from '../core/command.js';
+import { angelList, angelSnapshot } from './angel.js';
+import { helpWithPortrait } from './banners.js';
+import { cybermanChecks, cybermanCommand } from './cyberman.js';
+import { exterminateDalek, formatBytes, scanDalek, type DalekReport } from './dalek.js';
+import { whisperScan, type WhisperFinding } from './whisper.js';
+import type { TardisCheckResult } from './tardis.js';
+
+const execFileAsync = promisify(execFile);
+
+export type SonicCategory = 'git' | 'aws' | 'system' | 'backup' | 'diagnostics';
+export type SonicSeverity = 'high' | 'medium' | 'low';
+export type SonicFixKind = 'git-sync' | 'angel-snapshot' | 'dalek-exterminate' | 'cyberman-upgrade';
+
+export interface SonicFinding {
+  /** Stable identity, used to verify a numbered finding still matches. */
+  key: string;
+  category: SonicCategory;
+  severity: SonicSeverity;
+  title: string;
+  evidence: string;
+  /** Named fix, or why there is no safe automatic fix. */
+  fixLabel: string;
+  fixKind?: SonicFixKind;
+  /** Repo path for git-sync fixes. */
+  repoPath?: string;
+}
+
+export interface SonicOptions {
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+  cwd?: string;
+  now?: Date;
+  write?: (text: string) => void;
+  /** Force TTY behavior (tests). Defaults to stdin+stdout TTY. */
+  isTTY?: boolean;
+  /** Inject the yes/no prompt (tests). */
+  ask?: (question: string) => Promise<boolean>;
+  /** Inject system probes (tests). */
+  checks?: () => Promise<TardisCheckResult[]>;
+  /** Inject Dalek scan summary (tests). */
+  dalekScan?: () => Promise<Pick<DalekReport, 'items' | 'reclaimableBytes'>>;
+  /** Inject Angel snapshot listing (tests). */
+  snapshots?: () => Promise<{ name: string; createdAt: string }[]>;
+  /** Inject Whisper sweep (tests). */
+  whisper?: (target: string) => Promise<WhisperFinding[]>;
+  /** Inject AWS identity probe (tests): true valid, false invalid, undefined skip. */
+  awsIdentity?: () => Promise<boolean | undefined>;
+  /** Inject disk usage percent for home (tests); undefined skips. */
+  diskPercent?: () => Promise<number | undefined>;
+  /** Inject Time Machine latest-backup age in ms (tests); undefined skips. */
+  timeMachineAgeMs?: () => Promise<number | undefined>;
+  /** Inject fix actions (tests). Each resolves an exit code. */
+  actions?: Partial<Record<SonicFixKind, (finding: SonicFinding) => Promise<number>>>;
+}
+
+export const SONIC_SCOPES: readonly SonicCategory[] = [
+  'git',
+  'aws',
+  'system',
+  'backup',
+  'diagnostics',
+];
+export const SONIC_TARGETS = ['angel', 'dalek', 'cyberman', 'tardis', 'whisper', 'doctor'] as const;
+
+const SNAPSHOT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+const TIME_MACHINE_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function codeRoot(options: SonicOptions): string {
+  const env = options.env ?? process.env;
+  const home = options.home ?? env.HOME ?? os.homedir();
+  return env.DW_SONIC_CODE_ROOT ?? path.join(home, 'Documents', 'Code');
+}
+
+async function git(repo: string, args: string[]): Promise<{ code: number; stdout: string }> {
+  try {
+    const result = await execFileAsync('git', args, {
+      cwd: repo,
+      encoding: 'utf8',
+      timeout: 10_000,
+      maxBuffer: 1024 * 1024,
+    });
+    return { code: 0, stdout: result.stdout };
+  } catch (error) {
+    const failure = error as { code?: number | string; stdout?: string };
+    return {
+      code: typeof failure.code === 'number' ? failure.code : 1,
+      stdout: failure.stdout ?? '',
+    };
+  }
+}
+
+async function listRepos(root: string): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await readdir(root);
+  } catch {
+    return [];
+  }
+  const repos: string[] = [];
+  for (const name of names.sort()) {
+    const full = path.join(root, name);
+    const isRepo = await access(path.join(full, '.git'), constants.F_OK)
+      .then(() => true)
+      .catch(() => false);
+    if (isRepo) repos.push(full);
+  }
+  return repos;
+}
+
+async function gitFindings(repo: string): Promise<SonicFinding[]> {
+  const name = path.basename(repo);
+  const findings: SonicFinding[] = [];
+  const add = (finding: Omit<SonicFinding, 'category'>): void => {
+    findings.push({ category: 'git', ...finding });
+  };
+
+  const branch = await git(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const detached = branch.code !== 0 || !branch.stdout.trim();
+  if (detached) {
+    add({
+      key: `git:${name}:detached`,
+      severity: 'high',
+      title: `${name}: detached HEAD`,
+      evidence: 'HEAD is not on a branch; new commits could be lost.',
+      fixLabel: 'no safe automatic fix — check out a branch yourself (dw git recovery)',
+    });
+  }
+
+  const status = await git(repo, ['status', '--porcelain=v1', '--untracked-files=all']);
+  const dirtyCount =
+    status.code === 0 ? status.stdout.split('\n').filter((line) => line.trim()).length : 0;
+  if (dirtyCount > 0) {
+    add({
+      key: `git:${name}:dirty`,
+      severity: 'medium',
+      title: `${name}: dirty worktree`,
+      evidence: `${dirtyCount} changed/untracked path(s) on ${detached ? 'detached HEAD' : branch.stdout.trim()}.`,
+      fixLabel: 'no automatic fix — sonic never commits for you (dw git status)',
+    });
+  }
+
+  const remotes = await git(repo, ['remote']);
+  const hasRemote = remotes.code === 0 && remotes.stdout.trim().length > 0;
+  if (!hasRemote) {
+    add({
+      key: `git:${name}:no-remote`,
+      severity: 'medium',
+      title: `${name}: no remote`,
+      evidence: 'No git remote configured; this repo exists only on this machine.',
+      fixLabel: 'no safe automatic fix — add a remote yourself',
+    });
+  } else if (!detached) {
+    const upstream = await git(repo, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']);
+    if (upstream.code !== 0) {
+      add({
+        key: `git:${name}:no-upstream`,
+        severity: 'low',
+        title: `${name}: no upstream branch`,
+        evidence: `Branch ${branch.stdout.trim()} does not track a remote branch.`,
+        fixLabel: 'no safe automatic fix — set upstream yourself (dw git check)',
+      });
+    } else {
+      const [aheadText, behindText] = upstream.stdout.trim().split(/\s+/);
+      const ahead = Number(aheadText ?? 0);
+      const behind = Number(behindText ?? 0);
+      if (behind > 0) {
+        const fixable = dirtyCount === 0;
+        add({
+          key: `git:${name}:behind`,
+          severity: 'medium',
+          title: `${name}: behind upstream`,
+          evidence: `${behind} commit(s) behind upstream${ahead > 0 ? `, ${ahead} ahead` : ''}${fixable ? ', worktree clean' : ', worktree dirty'}.`,
+          fixLabel: fixable
+            ? `dw git sync ${repo} (fetch, rebase, cc-update, push)`
+            : 'clean the worktree first, then dw git sync',
+          ...(fixable ? { fixKind: 'git-sync' as const, repoPath: repo } : {}),
+        });
+      } else if (ahead > 0) {
+        add({
+          key: `git:${name}:ahead`,
+          severity: 'low',
+          title: `${name}: ahead of upstream`,
+          evidence: `${ahead} commit(s) not pushed yet.`,
+          fixLabel: `push when ready: dw git sync ${repo}`,
+        });
+      }
+    }
+  }
+
+  const whitespace: string[] = [];
+  for (const args of [
+    ['diff', '--check'],
+    ['diff', '--cached', '--check'],
+  ]) {
+    const check = await git(repo, args);
+    if (check.code !== 0) {
+      whitespace.push(...check.stdout.split('\n').filter((line) => line.trim()));
+    }
+  }
+  if (whitespace.length > 0) {
+    add({
+      key: `git:${name}:whitespace`,
+      severity: 'low',
+      title: `${name}: whitespace errors`,
+      evidence: `${whitespace.length} line(s) flagged by git diff --check.`,
+      fixLabel: 'no automatic fix — edit the flagged lines (dw git check)',
+    });
+  }
+  return findings;
+}
+
+async function awsFindings(options: SonicOptions): Promise<SonicFinding[]> {
+  const probe =
+    options.awsIdentity ??
+    (async (): Promise<boolean | undefined> => {
+      if (!(await findExecutable('aws'))) return undefined; // skip gracefully
+      try {
+        await commandOutput('aws', ['sts', 'get-caller-identity', '--output', 'json'], {
+          timeoutMs: 5_000,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  const valid = await probe().catch(() => undefined);
+  if (valid !== false) return [];
+  return [
+    {
+      key: 'aws:identity',
+      category: 'aws',
+      severity: 'medium',
+      title: 'AWS identity not valid',
+      evidence: 'aws sts get-caller-identity failed (bounded 5s probe).',
+      fixLabel: 'no automatic fix — sonic never changes cloud credentials (dw aws-whoami)',
+    },
+  ];
+}
+
+async function systemFindings(options: SonicOptions): Promise<SonicFinding[]> {
+  const env = options.env ?? process.env;
+  const home = options.home ?? env.HOME ?? os.homedir();
+  const findings: SonicFinding[] = [];
+
+  const systems = await (options.checks ? options.checks() : cybermanChecks(env)).catch(
+    () => undefined,
+  );
+  if (systems) {
+    for (const system of systems) {
+      if (system.ok !== false) continue;
+      const isCommandCenter = /command center/i.test(system.name);
+      findings.push({
+        key: `system:${system.name}`,
+        category: 'system',
+        severity: 'medium',
+        title: `${system.name} not answering`,
+        evidence: system.detail,
+        fixLabel: isCommandCenter
+          ? 'dw cyberman upgrade (runs ~/bin/cc-update)'
+          : 'no safe automatic fix — check the device (dw cyberman)',
+        ...(isCommandCenter ? { fixKind: 'cyberman-upgrade' as const } : {}),
+      });
+    }
+  }
+
+  const diskPercent =
+    options.diskPercent ??
+    (async (): Promise<number | undefined> => {
+      try {
+        const info = await statfs(home);
+        if (info.blocks === 0) return undefined;
+        return Math.round((1 - info.bavail / info.blocks) * 100);
+      } catch {
+        return undefined;
+      }
+    });
+  const percent = await diskPercent().catch(() => undefined);
+  if (percent !== undefined && percent >= 90) {
+    findings.push({
+      key: 'system:disk',
+      category: 'system',
+      severity: percent >= 95 ? 'high' : 'medium',
+      title: 'Disk pressure',
+      evidence: `Home filesystem is ${percent}% full.`,
+      fixLabel: 'reclaim space with dw dalek scan, then dw dalek exterminate',
+    });
+  }
+
+  const timeMachineAge =
+    options.timeMachineAgeMs ??
+    (async (): Promise<number | undefined> => {
+      if (process.platform !== 'darwin') return undefined;
+      try {
+        const latest = await commandOutput('tmutil', ['latestbackup'], { timeoutMs: 5_000 });
+        const match = /(\d{4}-\d{2}-\d{2})-(\d{6})/.exec(latest);
+        if (!match) return undefined;
+        const stamp = `${match[1]}T${match[2]!.slice(0, 2)}:${match[2]!.slice(2, 4)}:${match[2]!.slice(4, 6)}`;
+        const when = Date.parse(stamp);
+        return Number.isNaN(when) ? undefined : Date.now() - when;
+      } catch {
+        return undefined;
+      }
+    });
+  const tmAge = await timeMachineAge().catch(() => undefined);
+  if (tmAge !== undefined && tmAge > TIME_MACHINE_STALE_MS) {
+    findings.push({
+      key: 'system:time-machine',
+      category: 'system',
+      severity: 'medium',
+      title: 'Time Machine backup is stale',
+      evidence: `Latest backup is ${Math.round(tmAge / 86400000)}d old.`,
+      fixLabel: 'no automatic fix — connect the backup disk (dw mac-backup)',
+    });
+  }
+  return findings;
+}
+
+async function backupFindings(
+  options: SonicOptions,
+  only?: 'angel' | 'dalek',
+): Promise<SonicFinding[]> {
+  const env = options.env ?? process.env;
+  const home = options.home ?? env.HOME ?? os.homedir();
+  const now = options.now ?? new Date();
+  const findings: SonicFinding[] = [];
+
+  if (only !== 'dalek') {
+    const snapshots = await (options.snapshots ? options.snapshots() : angelList({ home })).catch(
+      () => undefined,
+    );
+    if (snapshots) {
+      const latest = snapshots[0];
+      if (!latest) {
+        findings.push({
+          key: 'backup:angel-none',
+          category: 'backup',
+          severity: 'high',
+          title: 'No Angel snapshots yet',
+          evidence: "Don't blink — nothing is captured if files disappear.",
+          fixLabel: 'dw angel snapshot',
+          fixKind: 'angel-snapshot',
+        });
+      } else {
+        const created = Date.parse(latest.createdAt);
+        const ageMs = Number.isNaN(created) ? undefined : now.getTime() - created;
+        if (ageMs !== undefined && ageMs > SNAPSHOT_STALE_MS) {
+          findings.push({
+            key: 'backup:angel-stale',
+            category: 'backup',
+            severity: 'medium',
+            title: 'Angel snapshot is stale',
+            evidence: `Latest snapshot ${latest.name} is ${Math.round(ageMs / 86400000)}d old.`,
+            fixLabel: 'dw angel snapshot',
+            fixKind: 'angel-snapshot',
+          });
+        }
+      }
+    }
+  }
+
+  if (only !== 'angel') {
+    const dalek = await (options.dalekScan ? options.dalekScan() : scanDalek({ home })).catch(
+      () => undefined,
+    );
+    if (dalek && dalek.items.length > 0) {
+      findings.push({
+        key: 'backup:dalek-junk',
+        category: 'backup',
+        severity: 'low',
+        title: 'Dalek found reclaimable junk',
+        evidence: `${formatBytes(dalek.reclaimableBytes)} across ${dalek.items.length} item(s).`,
+        fixLabel: 'dw dalek exterminate (dry-run preview, then Trash only)',
+        fixKind: 'dalek-exterminate',
+      });
+    }
+  }
+  return findings;
+}
+
+async function diagnosticsFindings(options: SonicOptions): Promise<SonicFinding[]> {
+  const cwd = options.cwd ?? process.cwd();
+  const isRepo = await access(path.join(cwd, '.git'), constants.F_OK)
+    .then(() => true)
+    .catch(() => false);
+  if (!isRepo) return [];
+  const findings = await (options.whisper ? options.whisper(cwd) : whisperScan(cwd)).catch(
+    () => undefined,
+  );
+  if (!findings || findings.length === 0) return [];
+  return [
+    {
+      key: 'diagnostics:whisper',
+      category: 'diagnostics',
+      severity: 'high',
+      title: 'Whisper Men found possible leaked secrets',
+      evidence: `${findings.length} finding(s) in ${cwd} — values never shown.`,
+      fixLabel: 'no automatic fix — sonic only points at secrets (dw whisper scan)',
+    },
+  ];
+}
+
+/** What a scan covers: everything, one category, one repo, or one roster target. */
+export type SonicSelection =
+  | { kind: 'all' }
+  | { kind: 'category'; category: SonicCategory }
+  | { kind: 'repo'; repoPath: string }
+  | { kind: 'target'; target: (typeof SONIC_TARGETS)[number] };
+
+/** Collect findings for a selection. Read-only; sections fail soft. */
+export async function sonicScan(
+  selection: SonicSelection,
+  options: SonicOptions = {},
+): Promise<SonicFinding[]> {
+  const collect = async (category: SonicCategory): Promise<SonicFinding[]> => {
+    switch (category) {
+      case 'git': {
+        const repos = await listRepos(codeRoot(options));
+        const perRepo = await Promise.all(repos.map((repo) => gitFindings(repo)));
+        return perRepo.flat();
+      }
+      case 'aws':
+        return awsFindings(options);
+      case 'system':
+        return systemFindings(options);
+      case 'backup':
+        return backupFindings(options);
+      case 'diagnostics':
+        return diagnosticsFindings(options);
+    }
+  };
+
+  if (selection.kind === 'all') {
+    const perCategory = await Promise.all(SONIC_SCOPES.map((category) => collect(category)));
+    return perCategory.flat();
+  }
+  if (selection.kind === 'category') return collect(selection.category);
+  if (selection.kind === 'repo') return gitFindings(selection.repoPath);
+  switch (selection.target) {
+    case 'angel':
+      return backupFindings(options, 'angel');
+    case 'dalek':
+      return backupFindings(options, 'dalek');
+    case 'cyberman':
+    case 'tardis':
+      return systemFindings(options);
+    case 'whisper':
+      return diagnosticsFindings(options);
+    case 'doctor':
+      return sonicScan({ kind: 'all' }, options);
+  }
+}
+
+/** Render numbered findings: severity, evidence, fix named. */
+export function renderFindings(findings: SonicFinding[], heading: string): string {
+  if (findings.length === 0) {
+    return `${heading}\n\nNo findings — sonic hums contentedly. Nothing to fix.\n`;
+  }
+  const lines = [heading, ''];
+  findings.forEach((finding, index) => {
+    lines.push(
+      `[${index + 1}] (${finding.severity}) ${finding.title}`,
+      `    ${finding.evidence}`,
+      `    Fix: ${finding.fixLabel}`,
+    );
+  });
+  lines.push('', 'Point sonic at one: dw sonic fix N   (re-scans first, asks before acting)');
+  return lines.join('\n') + '\n';
+}
+
+function defaultAsk(write: (text: string) => void): (question: string) => Promise<boolean> {
+  return async (question: string): Promise<boolean> => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const answer = await rl.question(`${question} [y/N] `);
+      return /^y(es)?$/i.test(answer.trim());
+    } finally {
+      rl.close();
+      void write;
+    }
+  };
+}
+
+async function runFixAction(
+  finding: SonicFinding,
+  options: SonicOptions,
+  ask: (question: string) => Promise<boolean>,
+  write: (text: string) => void,
+): Promise<number> {
+  const injected = finding.fixKind ? options.actions?.[finding.fixKind] : undefined;
+  if (injected) return injected(finding);
+  const env = options.env ?? process.env;
+  const home = options.home ?? env.HOME ?? os.homedir();
+  switch (finding.fixKind) {
+    case 'git-sync':
+      await syncProject(finding.repoPath ? { projectPath: finding.repoPath } : {});
+      write('Sync completed successfully.\n');
+      return 0;
+    case 'angel-snapshot':
+      // Angel's own secret pre-scan asks an extra explicit yes if the
+      // snapshot source whispers; sonic never bypasses it.
+      await angelSnapshot(undefined, { home, ask, isTTY: true });
+      return 0;
+    case 'dalek-exterminate': {
+      const categories = ['screenshots', 'downloads', 'duplicates', 'caches'] as const;
+      await exterminateDalek([...categories], false, { home });
+      const confirmed = await ask('Exterminate the previewed junk to Trash?');
+      if (!confirmed) {
+        write('Skipped — nothing moved.\n');
+        return 0;
+      }
+      await exterminateDalek([...categories], true, { home });
+      return 0;
+    }
+    case 'cyberman-upgrade':
+      return cybermanCommand(['upgrade'], { home, env, write });
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Walk findings with a per-item yes/no, delegating to safe actions.
+ * Findings without a safe fix are reported, never acted on.
+ * Returns how many findings remain unaddressed.
+ */
+export async function sonicFixFindings(
+  findings: SonicFinding[],
+  options: SonicOptions = {},
+): Promise<number> {
+  const write = options.write ?? ((text: string) => void process.stdout.write(text));
+  const isTTY = options.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const ask = options.ask ?? defaultAsk(write);
+  let remaining = 0;
+  for (const [index, finding] of findings.entries()) {
+    if (!finding.fixKind) {
+      write(`[${index + 1}] ${finding.title} — ${finding.fixLabel}\n`);
+      remaining += 1;
+      continue;
+    }
+    if (!isTTY) {
+      write(
+        `[${index + 1}] ${finding.title} — fix available (${finding.fixLabel}), ` +
+          'but sonic will not mutate without a terminal yes. Re-run in a terminal.\n',
+      );
+      remaining += 1;
+      continue;
+    }
+    const yes = await ask(`[${index + 1}] ${finding.title}. Fix: ${finding.fixLabel}?`);
+    if (!yes) {
+      write('Skipped.\n');
+      remaining += 1;
+      continue;
+    }
+    const code = await runFixAction(finding, options, ask, write);
+    if (code !== 0) {
+      write(`Fix exited ${code} — leaving the finding in place.\n`);
+      remaining += 1;
+    }
+  }
+  return remaining;
+}
+
+const SONIC_HELP = [
+  'Usage: dw sonic scan [SCOPE]',
+  '       dw sonic fix [N|SCOPE]',
+  '       dw sonic <target>',
+  '',
+  'Sonic screwdriver — point-and-buzz. The Doctor diagnoses; sonic acts.',
+  '',
+  'scan [SCOPE]   Read-only numbered findings across the toolbox: git',
+  '               (every repo in ~/Documents/Code: dirty, behind/ahead,',
+  '               no remote, detached HEAD, whitespace), aws identity,',
+  '               system (Cyberman systems, disk, Time Machine),',
+  '               backup (Angel snapshot age, Dalek junk), diagnostics',
+  '               (Whisper count). SCOPE is git|aws|system|backup|',
+  '               diagnostics or a repo name. Exit 0 clean, 1 findings.',
+  'fix [N|SCOPE]  Re-scan, then walk findings with a per-item yes/no,',
+  '               delegating to existing safe actions only: dw git',
+  '               sync, dw angel snapshot, dw dalek exterminate',
+  '               (dry-run preview first), dw cyberman upgrade.',
+  '               fix N acts on numbered finding N from a fresh scan',
+  '               and refuses if it no longer matches. Mutating fixes',
+  '               need a terminal yes; non-TTY refuses.',
+  '<target>       Point at one thing: a repo name, angel, dalek,',
+  '               cyberman, tardis, whisper, or doctor. Diagnoses just',
+  '               that and offers its fixes on the spot.',
+  '',
+  'Never auto-fixed: secrets (sonic only points), AWS/cloud changes,',
+  'committing a dirty worktree, force-push, merge, permanent delete.',
+  'Angel snapshots taken by sonic still run the Whisper secret',
+  'pre-scan and ask an extra explicit yes if the source whispers.',
+  'Repo root defaults to ~/Documents/Code (DW_SONIC_CODE_ROOT).',
+  'Portrait in help only; sonic runs clean. No sound, no animation.',
+].join('\n');
+
+export { SONIC_HELP };
+
+async function resolveSelection(
+  word: string | undefined,
+  options: SonicOptions,
+): Promise<SonicSelection | undefined> {
+  if (!word) return { kind: 'all' };
+  if ((SONIC_SCOPES as readonly string[]).includes(word)) {
+    return { kind: 'category', category: word as SonicCategory };
+  }
+  if ((SONIC_TARGETS as readonly string[]).includes(word)) {
+    return { kind: 'target', target: word as (typeof SONIC_TARGETS)[number] };
+  }
+  const repos = await listRepos(codeRoot(options));
+  const repo = repos.find((candidate) => path.basename(candidate) === word);
+  if (repo) return { kind: 'repo', repoPath: repo };
+  return undefined;
+}
+
+function unknownWord(word: string, write: (text: string) => void): number {
+  write(
+    `Unknown sonic target/scope: ${word}\n` +
+      `Scopes: ${SONIC_SCOPES.join(', ')} (or a repo name in ~/Documents/Code)\n` +
+      `Targets: ${SONIC_TARGETS.join(', ')}\n${SONIC_HELP}\n`,
+  );
+  return 2;
+}
+
+/** CLI entry: dw sonic scan|fix|<target>. */
+export async function sonicCommand(args: string[], options: SonicOptions = {}): Promise<number> {
+  const write = options.write ?? ((text: string) => void process.stdout.write(text));
+  const [first, second, ...extra] = args.filter(
+    (arg) => arg !== '--quiet' && arg !== '--no-animation',
+  );
+
+  if (!first || first === 'scan') {
+    if (first === 'scan' && (second === '--help' || second === '-h')) {
+      write(helpWithPortrait('sonic', SONIC_HELP, options.isTTY));
+      return 0;
+    }
+    if (extra.length > 0) return unknownWord(extra[0]!, write);
+    const selection = await resolveSelection(first === 'scan' ? second : undefined, options);
+    if (!selection) return unknownWord(second!, write);
+    const findings = await sonicScan(selection, options);
+    write(renderFindings(findings, 'SONIC SCAN — read-only, nothing changed.'));
+    return findings.length === 0 ? 0 : 1;
+  }
+
+  if (first === '--help' || first === '-h' || first === 'help') {
+    write(helpWithPortrait('sonic', SONIC_HELP, options.isTTY));
+    return 0;
+  }
+
+  if (first === 'fix') {
+    if (extra.length > 0) return unknownWord(extra[0]!, write);
+    if (second !== undefined && /^\d+$/.test(second)) {
+      // Numbered finding from a fresh scan; refuse if it no longer matches.
+      const findings = await sonicScan({ kind: 'all' }, options);
+      const index = Number(second) - 1;
+      const finding = findings[index];
+      if (!finding) {
+        write(
+          `Finding [${second}] no longer matches a fresh scan ` +
+            `(${findings.length} finding(s) now). Nothing was changed — ` +
+            'run dw sonic scan and point at a current number.\n',
+        );
+        return 0;
+      }
+      write(renderFindings([finding], `SONIC FIX [${second}] — fresh scan confirms:`));
+      await sonicFixFindings([finding], options);
+      return 0;
+    }
+    const selection = await resolveSelection(second, options);
+    if (!selection) return unknownWord(second!, write);
+    const findings = await sonicScan(selection, options);
+    write(renderFindings(findings, 'SONIC FIX — fresh scan:'));
+    await sonicFixFindings(findings, options);
+    return 0;
+  }
+
+  // Point-and-buzz: dw sonic <target>
+  if (second !== undefined) return unknownWord(second, write);
+  const selection = await resolveSelection(first, options);
+  if (!selection) return unknownWord(first, write);
+  const findings = await sonicScan(selection, options);
+  write(renderFindings(findings, `SONIC — pointed at ${first}:`));
+  if (findings.length === 0) return 0;
+  const remaining = await sonicFixFindings(findings, options);
+  return remaining === 0 ? 0 : 1;
+}

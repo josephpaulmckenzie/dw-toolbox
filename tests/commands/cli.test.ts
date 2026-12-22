@@ -10,6 +10,7 @@ const commands = [
   'git status',
   'project snapshot',
   'doctor',
+  'sonic',
   'project test',
   'project preflight',
   'git release-check',
@@ -142,7 +143,7 @@ describe('legacy CLI command parity', () => {
     expect(packageJson.bin).toEqual({ dw: './dist/cli.js' });
   });
 
-  it('registers all 53 canonical leaf commands (git sync dispatched separately)', async () => {
+  it('registers all 54 canonical leaf commands (git sync dispatched separately)', async () => {
     const source = await readFile(new URL('../../src/cli.ts', import.meta.url), 'utf8');
 
     const routesMatch = source.match(/const routes:[\s\S]*?=\s*\{([\s\S]*?)\n\};/);
@@ -157,8 +158,8 @@ describe('legacy CLI command parity', () => {
       ...routesMatch[1].matchAll(/^\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_$][\w$]*))\s*:/gm),
     ].map((match) => match[1] ?? match[2] ?? match[3]);
 
-    expect(commands).toHaveLength(53);
-    expect(registeredCommands).toHaveLength(52);
+    expect(commands).toHaveLength(54);
+    expect(registeredCommands).toHaveLength(53);
     expect(new Set(registeredCommands)).toEqual(
       new Set(commands.filter((command) => command !== 'git sync')),
     );
@@ -201,6 +202,11 @@ describe('legacy CLI command parity', () => {
     expect(backup).toContain("'angel'");
     expect(backup).toContain("'dalek'");
     const projectGit = section('PROJECT & GIT', 'AWS · INSPECTION & OPERATIONS');
+    // Sonic sits immediately after the Doctor: he diagnoses, sonic acts.
+    expect(projectGit.indexOf("'sonic'")).toBeGreaterThan(projectGit.indexOf("'doctor'"));
+    expect(
+      projectGit.slice(projectGit.indexOf("'doctor'"), projectGit.indexOf("'sonic'")),
+    ).not.toContain("'project");
     for (const name of [
       'git status',
       'project snapshot',
@@ -262,7 +268,7 @@ describe('legacy CLI command parity', () => {
     for (const name of commands) {
       expect(reference, 'CLI reference should document ' + name).toContain('### ' + name);
     }
-    expect(reference.match(/^### /gm)).toHaveLength(53);
+    expect(reference.match(/^### /gm)).toHaveLength(54);
     expect(reference).toContain('exact interactive confirmation');
     expect(reference).toContain('changes Git history and remote state');
   });
@@ -295,6 +301,7 @@ describe('legacy CLI command parity', () => {
       'whisper',
       'tardis',
       'cyberman',
+      'sonic',
     ]);
 
     expect(source).toMatch(

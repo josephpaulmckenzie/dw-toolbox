@@ -80,3 +80,52 @@ describe('weeping angel snapshots', () => {
     await expect(angelCommand(['list'], { home })).resolves.toBe(0);
   });
 });
+
+describe('angel secret pre-scan warning', () => {
+  const whispered = async () => [{ file: 'x/.env', line: 1, type: 'Generic secret assignment' }];
+
+  it('aborts non-interactively when the source whispers', async () => {
+    await expect(
+      angelSnapshot(undefined, { home, now, whisper: whispered, isTTY: false }),
+    ).rejects.toThrow('--force-secrets');
+    await expect(angelList({ home })).resolves.toEqual([]);
+  });
+
+  it('proceeds with --force-secrets equivalent', async () => {
+    const manifest = await angelSnapshot(undefined, {
+      home,
+      now,
+      whisper: whispered,
+      isTTY: false,
+      forceSecrets: true,
+    });
+    expect(manifest.name).toBe('angel-20261221-180500');
+  });
+
+  it('asks an explicit extra yes on a TTY and aborts on no', async () => {
+    await expect(
+      angelSnapshot(undefined, {
+        home,
+        now,
+        whisper: whispered,
+        isTTY: true,
+        ask: async () => false,
+      }),
+    ).rejects.toThrow('aborted at the secret warning');
+    const manifest = await angelSnapshot(undefined, {
+      home,
+      now,
+      whisper: whispered,
+      isTTY: true,
+      ask: async () => true,
+    });
+    expect(manifest.fileCount).toBe(1);
+  });
+
+  it('CLI --force-secrets flag proceeds; unknown snapshot flags exit 2', async () => {
+    await expect(
+      angelCommand(['snapshot', '--force-secrets'], { home, now, whisper: whispered }),
+    ).resolves.toBe(0);
+    await expect(angelCommand(['snapshot', '--bogus'], { home, now })).resolves.toBe(2);
+  });
+});

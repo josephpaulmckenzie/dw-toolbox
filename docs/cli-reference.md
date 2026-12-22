@@ -58,6 +58,42 @@ With no path, runs that same prerequisite check for the default project (CV_PROJ
 This is diagnostic; it does not install missing tools, create backup destinations, delete junk, take snapshots, or modify cloud resources. Exit code is always 0, like the legacy doctor — the verdict line carries the health signal. No portrait: the Doctor is the boss, not an enemy.
 ```
 
+### sonic
+
+```text
+Usage: dw sonic scan [SCOPE]
+       dw sonic fix [N|SCOPE]
+       dw sonic <target>
+
+Sonic screwdriver — point-and-buzz. The Doctor diagnoses; sonic acts.
+scan is read-only: numbered findings across git (every repo in
+~/Documents/Code: dirty, behind/ahead, no remote, detached HEAD,
+whitespace), aws identity, system (Cyberman systems, disk, Time
+Machine), backup (Angel snapshot age, Dalek junk), and diagnostics
+(Whisper count), each with severity, evidence, and the fix named.
+SCOPE is git|aws|system|backup|diagnostics or a repo name; bare scan
+covers everything. Exit 0 when clean, 1 when findings exist.
+
+fix re-scans, then walks findings with a per-item yes/no, delegating
+to existing safe actions only: dw git sync, dw angel snapshot,
+dw dalek exterminate (dry-run preview first, Trash only),
+dw cyberman upgrade. fix N acts on numbered finding N from a fresh
+scan and refuses if it no longer matches. Mutating fixes need a
+terminal yes; non-TTY refuses with a clear message. fix exits 0.
+
+dw sonic <target> points at one thing — a repo name, angel, dalek,
+cyberman, tardis, whisper, or doctor — diagnoses just that, and
+offers its fixes on the spot. Unknown target/scope exits 2 listing
+valid scopes and targets.
+
+Never auto-fixed: secrets (sonic only points), AWS/cloud changes,
+committing a dirty worktree, force-push, merge, permanent delete.
+Angel snapshots taken by sonic still run the Whisper secret pre-scan
+and ask an extra explicit yes if the source whispers. Repo root
+defaults to ~/Documents/Code (DW_SONIC_CODE_ROOT). Portrait in help
+only; sonic runs clean, no sound or animation.
+```
+
 ### project test
 
 ```text
@@ -455,7 +491,7 @@ Review the report before sharing. It is not a database backup and does not inclu
 ```text
 Usage: dw test self
 
-In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 53 command help routes without requiring source or test files.
+In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 54 command help routes without requiring source or test files.
 
 The separate test integration and test hardening commands require a source checkout; packaged installs report this clearly because test files are excluded.
 
@@ -514,7 +550,7 @@ are still accepted. Alias: dw daleks.
 ### angel
 
 ```text
-Usage: dw angel snapshot [PATH] [--quiet]
+Usage: dw angel snapshot [PATH] [--force-secrets] [--quiet]
        dw angel list [--quiet]
        dw angel verify [NAME]
        dw angel restore [NAME]

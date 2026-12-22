@@ -45,6 +45,7 @@ import { whisperCommand } from './commands/whisper.js';
 import { tardisCommand } from './commands/tardis.js';
 import { cybermanCommand } from './commands/cyberman.js';
 import { doctorBossCommand } from './commands/doctor.js';
+import { sonicCommand } from './commands/sonic.js';
 import { commandAliases, resolveCommandAlias } from './commands/roster-aliases.js';
 import { sourceBackup, dataBackup, dataVerify, dataRestoreDrill } from './commands/backup.js';
 import {
@@ -74,7 +75,7 @@ const families: Readonly<Record<string, readonly string[]>> = {
 /**
  * Old one-word names are permanent aliases for the canonical two-word
  * names: they route identically, with no deprecation warning, and do not
- * inflate the 53 canonical leaf-command count. See `dw help aliases`.
+ * inflate the 54 canonical leaf-command count. See `dw help aliases`.
  */
 const legacyAliases: Readonly<Record<string, string>> = {
   status: 'git status',
@@ -168,6 +169,7 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   'vault-integrity': () => vaultIntegrityCommand(projectArgument()),
 
   doctor: () => doctorBossCommand(args),
+  sonic: () => sonicCommand(args),
   'project snapshot': () => snapshotCommand(projectArgument()),
   'backup-verify': () => backupVerifyCommand(args[0] ?? ''),
   'cleanup-preview': () => cleanupPreview(projectArgument()),
@@ -220,6 +222,7 @@ const helpRows = [
   ['git status [PATH]', 'Git branch, commit, worktree, and recent history'],
   ['project snapshot [PATH]', 'Write a timestamped local diagnostic report'],
   ['doctor [PATH]', 'The Doctor: prerequisites, plus roster checkup with no path'],
+  ['sonic scan|fix|<target>', 'Sonic screwdriver: numbered findings, fix with a yes each'],
   ['project test [PATH]', 'Run project checks in sequence'],
   ['project preflight [PATH]', 'Check repository readiness and prerequisites'],
   ['git release-check [PATH]', 'Review release readiness against origin/main'],
@@ -281,6 +284,7 @@ function usage(): void {
         'git status',
         'project snapshot',
         'doctor',
+        'sonic',
         'project test',
         'project preflight',
         'git release-check',
@@ -411,6 +415,15 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'The Doctor is the boss command — everything goes through him. With a PROJECT_PATH, checks the local development environment and project prerequisites, including Node, npm, Git, Docker/Colima, AWS CLI, SAM, Python, Playwright, and toolkit container availability, exactly as before.',
     'With no path, runs that same prerequisite check for the default project (CV_PROJECT_DIR, then the current directory), then conducts the whole roster as one checkup: Cyberman systems answering, Dalek reclaimable junk, latest Weeping Angel snapshot and its age, and a Whisper sweep of the current directory when it is a git repo (finding count only, values never shown). Ends with the Doctor verdict: healthy means every system answering, a snapshot no older than a week, and no whispered secrets. Dalek junk is reported but never makes the verdict unhealthy.',
     'Read-only and diagnostic; it does not install missing tools, delete junk, take snapshots, or modify cloud resources. Exit code is always 0, like the legacy doctor — the verdict line carries the health signal. No portrait: the Doctor is the boss, not an enemy.',
+  ],
+  sonic: [
+    'Usage: dw sonic scan [SCOPE]',
+    '       dw sonic fix [N|SCOPE]',
+    '       dw sonic <target>',
+    'Sonic screwdriver — point-and-buzz. The Doctor diagnoses; sonic acts. scan is read-only: numbered findings across git (every repo in ~/Documents/Code: dirty, behind/ahead, no remote, detached HEAD, whitespace), aws identity, system (Cyberman systems, disk, Time Machine), backup (Angel snapshot age, Dalek junk), and diagnostics (Whisper count), each with severity, evidence, and the fix named. SCOPE is git|aws|system|backup|diagnostics or a repo name; bare scan covers everything. Exit 0 when clean, 1 when findings exist.',
+    'fix re-scans, then walks findings with a per-item yes/no, delegating to existing safe actions only: dw git sync, dw angel snapshot, dw dalek exterminate (dry-run preview first, Trash only), dw cyberman upgrade. fix N acts on numbered finding N from a fresh scan and refuses if it no longer matches. Mutating fixes need a terminal yes; non-TTY refuses with a clear message.',
+    'dw sonic <target> points at one thing — a repo name, angel, dalek, cyberman, tardis, whisper, or doctor — diagnoses just that, and offers its fixes on the spot. Unknown target/scope exits 2 listing valid scopes and targets.',
+    'Never auto-fixed: secrets (sonic only points), AWS/cloud changes, committing a dirty worktree, force-push, merge, permanent delete. Angel snapshots taken by sonic still run the Whisper secret pre-scan and ask an extra explicit yes if the source whispers. Repo root defaults to ~/Documents/Code (DW_SONIC_CODE_ROOT). Portrait in help only; sonic runs clean, no sound or animation.',
   ],
   'project test': [
     'Usage: dw project test [PROJECT_PATH]',
@@ -623,7 +636,7 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
   ],
   'test self': [
     'Usage: dw test self',
-    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 53 command help routes without requiring source or test files.',
+    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 54 command help routes without requiring source or test files.',
     'The separate test integration and test hardening commands require a source checkout; packaged installs exclude test files.',
     'Alias: dw self-test (permanent).',
   ],
@@ -656,11 +669,11 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'LAN hosts default to example addresses (phone 192.168.1.80, server 192.168.1.82), reuse the DW_TARDIS_* env vars, and accept DW_CYBERMAN_* as a fallback. Alias: dw cybermen.',
   ],
   angel: [
-    'Usage: dw angel snapshot [PATH]',
+    'Usage: dw angel snapshot [PATH] [--force-secrets]',
     '       dw angel list',
     '       dw angel verify [NAME]',
     '       dw angel restore [NAME]',
-    "Weeping Angels backup snapshots — don't blink. snapshot creates a timestamped tar.gz of PATH (default ~/Documents/Code) in ~/Documents/Archive/angel-snapshots/ with a manifest (file count, bytes, sha256), excluding node_modules/dist/.next/coverage/.cache and keeping Git history.",
+    "Weeping Angels backup snapshots — don't blink. snapshot creates a timestamped tar.gz of PATH (default ~/Documents/Code) in ~/Documents/Archive/angel-snapshots/ with a manifest (file count, bytes, sha256), excluding node_modules/dist/.next/coverage/.cache and keeping Git history. Before archiving, a Whisper secret pre-scan runs over the source: if possible secrets are found, it warns with the count (values never shown) and requires an explicit yes, because snapshots are unencrypted; non-interactive runs abort unless --force-secrets is given.",
     'list shows snapshots newest first. verify checks the latest or named snapshot checksum and archive readability. restore is dry-run only: it prints the exact extract command into a new folder and never overwrites anything.',
     'Alias: dw angels.',
   ],
@@ -709,7 +722,7 @@ function printAliases(): void {
     '',
     'Old names are permanent aliases: they route identically to the canonical',
     'two-word names, with no deprecation warning, and do not add to the',
-    '53 canonical leaf commands.',
+    '54 canonical leaf commands.',
     '',
   ];
   for (const [oldName, canonical] of Object.entries(legacyAliases)) {
@@ -782,6 +795,7 @@ async function dispatch(): Promise<number> {
     if (topic === 'whisper') return whisperCommand(['--help']);
     if (topic === 'tardis') return tardisCommand(['--help']);
     if (topic === 'cyberman') return cybermanCommand(['--help']);
+    if (topic === 'sonic') return sonicCommand(['--help']);
     if (topic === 'novnc') return noVncCommand(['--help']);
     if (topic === 'mcp') return mcpCommand(['--help']);
     if (topic === 'deploy') {
@@ -842,6 +856,7 @@ async function dispatch(): Promise<number> {
     'whisper',
     'tardis',
     'cyberman',
+    'sonic',
   ].includes(command);
   if (!ownsHelp && (args.includes('--help') || args.includes('-h'))) {
     if (printCommandHelp(command)) return 0;

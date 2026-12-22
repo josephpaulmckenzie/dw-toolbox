@@ -6,7 +6,7 @@
  * Colored only on a TTY; piped help gets plain text.
  */
 
-export type BannerKind = 'dalek' | 'angel' | 'whisper' | 'cyberman';
+export type BannerKind = 'dalek' | 'angel' | 'whisper' | 'cyberman' | 'sonic';
 
 const DALEK_LINES = [
   '          EXTERMINATE!',
@@ -69,7 +69,24 @@ const CYBERMAN_LINES = [
   '     ╰─┴───┴─╯',
 ] as const;
 
+// Sonic screwdriver, hand-drawn simple: emitter, collar, handle, point-and-buzz.
+const SONIC_LINES = [
+  '        *  .  *',
+  '      .  \\ | /  .',
+  '         .-*-.',
+  '        (  ◉  )',
+  "         '-.-'",
+  '          | |',
+  '         _| |_',
+  '        |  ~  |',
+  '        |=====|',
+  '        |  ~  |',
+  '        |=====|',
+  '         \\___/',
+] as const;
+
 const BANNERS: Record<BannerKind, { lines: readonly string[]; color: string }> = {
+  sonic: { lines: SONIC_LINES, color: '\x1b[36m' }, // sonic blue
   dalek: { lines: DALEK_LINES, color: '\x1b[33m' }, // bronze
   angel: { lines: ANGEL_LINES, color: '\x1b[2;37m' }, // weathered stone
   whisper: { lines: WHISPER_LINES, color: '\x1b[2;35m' }, // funereal violet

@@ -590,6 +590,7 @@ export async function toolkitSelfTest(): Promise<number> {
     'git status',
     'project snapshot',
     'doctor',
+    'sonic',
     'project test',
     'project preflight',
     'git release-check',
