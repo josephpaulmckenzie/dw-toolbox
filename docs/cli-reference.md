@@ -68,8 +68,9 @@ Usage: dw sonic scan [SCOPE]
 Sonic screwdriver — point-and-buzz. The Doctor diagnoses; sonic acts.
 scan is read-only: numbered findings across git (every repo in
 ~/Documents/Code: dirty, behind/ahead, no remote, detached HEAD,
-whitespace), aws identity, system (Cyberman systems, disk, Time
-Machine), backup (Angel snapshot age, Dalek junk), and diagnostics
+whitespace), aws identity, system (Cyberman systems, LAN
+pinned-device drift, disk, Time Machine), backup (Angel snapshot age,
+Dalek junk), and diagnostics
 (Whisper count), each with severity, evidence, and the fix named.
 SCOPE is git|aws|system|backup|diagnostics or a repo name; bare scan
 covers everything. Exit 0 when clean, 1 when findings exist.
@@ -82,9 +83,11 @@ scan and refuses if it no longer matches. Mutating fixes need a
 terminal yes; non-TTY refuses with a clear message. fix exits 0.
 
 dw sonic <target> points at one thing — a repo name, angel, dalek,
-cyberman, tardis, whisper, or doctor — diagnoses just that, and
-offers its fixes on the spot. Unknown target/scope exits 2 listing
-valid scopes and targets.
+cyberman, tardis, whisper, doctor, or lan — diagnoses just that, and
+offers its fixes on the spot. The system category also carries one
+aggregated LAN finding (pinned-device drift / not answering) when
+dw lan check is not clean; LAN drift is point-only, never auto-fixed.
+Unknown target/scope exits 2 listing valid scopes and targets.
 
 Never auto-fixed: secrets (sonic only points), AWS/cloud changes,
 committing a dirty worktree, force-push, merge, permanent delete.
@@ -558,7 +561,7 @@ Review the report before sharing. It is not a database backup and does not inclu
 ```text
 Usage: dw test self
 
-In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 55 command help routes without requiring source or test files.
+In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 56 command help routes without requiring source or test files.
 
 The separate test integration and test hardening commands require a source checkout; packaged installs report this clearly because test files are excluded.
 
@@ -712,4 +715,44 @@ server 192.168.1.82), reuse the DW_TARDIS_* env vars, and accept
 DW_CYBERMAN_* as a fallback. Alias: dw cybermen. Roster aliases
 (daleks, angels, whisperman, whispermen, cybermen) route to the
 canonical commands and do not inflate the command count.
+```
+
+### lan
+
+```text
+Usage: dw lan [check] [--json]
+       dw lan list [--json]
+       dw lan expect <name> <ip> [mac]
+
+LAN check — are the pinned devices still at their pinned addresses?
+Not a roster command (no portrait); dw network is the separate mac
+network diagnostics alias.
+
+dw lan alone is dw lan check: a board of known devices at their
+expected IPs — Mac agent (TCP 8765), Moto G phone API (TCP 8770),
+AiDot bulb (ARP presence via arp -n IP, plus bounded ping), iPhone 7
+server (TCP 8000), gateway (ping / TCP 80). Read-only, 1.5s probe
+timeouts. Drift is flagged with evidence when the ARP MAC at the
+expected IP mismatches the recorded MAC, the recorded MAC is found
+at a different IP in the ARP table, or a DW_TARDIS_* export disagrees
+with a pinned config address. Exit 0 when all are answering with no
+drift, 1 otherwise; --json for machine output. No automatic fix:
+the board points at the router reservation / private Wi-Fi MAC and
+prints the dw lan expect + export updates to run by hand.
+
+dw lan list shows the effective pins and where each came from
+(config, env, or default). dw lan expect <name> <ip> [mac] pins a
+device (mac, moto, bulb, iphone, gateway — aliases phone, server,
+router, … — or a new lowercase name for an extra ping-probed
+device); the optional recorded MAC enables ARP drift detection.
+Writes ~/Library/Application Support/dw-toolbox/lan.json atomically
+at mode 0600; bad name/IP/MAC exits 2. Prints the export line that
+keeps dw tardis / dw cyberman probing the same address.
+
+Expected addresses resolve config file first, then
+DW_TARDIS_PHONE_HOST / DW_TARDIS_SERVER_HOST /
+DW_TARDIS_MAC_AGENT_HOST, then the built-in defaults — Joseph's
+pinned map (192.168.254.79 Mac, .80 Moto G, .82 bulb, .86 iPhone 7,
+.254 gateway), editable via dw lan expect. DW_LAN_CONFIG overrides
+the config path. dw sonic lan points the screwdriver at this board.
 ```

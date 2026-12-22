@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { LanReport } from '../../src/commands/lan.js';
 import {
   renderFindings,
   sonicCommand,
@@ -39,6 +40,39 @@ async function makeRepo(name: string): Promise<string> {
   return repo;
 }
 
+function cleanLan(): LanReport {
+  return { ok: true, answering: 5, total: 5, driftDevices: 0, devices: [] };
+}
+
+function driftedLan(): LanReport {
+  return {
+    ok: false,
+    answering: 4,
+    total: 5,
+    driftDevices: 1,
+    devices: [
+      {
+        name: 'iphone',
+        label: 'iPhone 7 — CybermanServer',
+        expectedIp: '192.168.254.86',
+        port: 8000,
+        source: 'config',
+        answering: false,
+        detail: 'not answering on 192.168.254.86:8000',
+        drifts: [
+          {
+            kind: 'found-elsewhere',
+            evidence:
+              'expected 192.168.254.86, found at 192.168.254.84 (recorded MAC aa:bb:cc:dd:ee:ff in the ARP table)',
+            foundIp: '192.168.254.84',
+            expectedMac: 'aa:bb:cc:dd:ee:ff',
+          },
+        ],
+      },
+    ],
+  };
+}
+
 function options(extra: SonicOptions = {}): SonicOptions {
   return {
     home,
@@ -51,6 +85,7 @@ function options(extra: SonicOptions = {}): SonicOptions {
     snapshots: async () => [{ name: 'angel-fresh', createdAt: new Date().toISOString() }],
     whisper: async () => [],
     awsIdentity: async () => undefined,
+    lanCheck: async () => cleanLan(),
     diskPercent: async () => 50,
     timeMachineAgeMs: async () => undefined,
     ...extra,
@@ -137,6 +172,34 @@ describe('dw sonic scan', () => {
     expect(findings.find((f) => f.key === 'system:Moto G phone API')?.fixKind).toBeUndefined();
     // whisper needs cwd to be a repo; codeRoot is not, so it is skipped here.
     expect(keys).not.toContain('diagnostics:whisper');
+  });
+
+  it('lan finding appears in system scan and dw sonic lan only when present', async () => {
+    const clean = await sonicScan({ kind: 'category', category: 'system' }, options());
+    expect(clean.map((f) => f.key)).not.toContain('system:lan');
+    await expect(sonicCommand(['lan'], options())).resolves.toBe(0);
+    expect(writes.join('')).toContain('No findings');
+
+    writes = [];
+    const findings = await sonicScan(
+      { kind: 'category', category: 'system' },
+      options({ lanCheck: async () => driftedLan() }),
+    );
+    const lan = findings.find((f) => f.key === 'system:lan');
+    expect(lan).toBeDefined();
+    expect(lan?.fixKind).toBeUndefined();
+    expect(lan?.evidence).toContain('DRIFT');
+    expect(lan?.evidence).toContain('192.168.254.84');
+    expect(lan?.fixLabel).toContain('no automatic fix');
+    expect(lan?.fixLabel).toContain('router reservation');
+    expect(lan?.fixLabel).toContain('dw lan expect iphone 192.168.254.84');
+    expect(lan?.fixLabel).toContain('export DW_TARDIS_SERVER_HOST=192.168.254.84');
+
+    // Point-and-buzz at lan: diagnoses just that, point-only, exit 1.
+    const code = await sonicCommand(['lan'], options({ lanCheck: async () => driftedLan() }));
+    expect(code).toBe(1);
+    expect(writes.join('')).toContain('pointed at lan');
+    expect(writes.join('')).toContain('LAN pinned device drift');
   });
 
   it('whisper finding is point-only in a repo cwd', async () => {

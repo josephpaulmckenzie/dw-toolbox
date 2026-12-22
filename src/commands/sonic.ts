@@ -7,7 +7,11 @@
  * findings with a per-item yes/no and delegates to existing safe actions
  * only (git sync, angel snapshot, dalek exterminate, cyberman upgrade).
  * `dw sonic <target>` diagnoses one thing — a repo, angel, dalek,
- * cyberman, tardis, whisper, doctor — and offers its fixes on the spot.
+ * cyberman, tardis, whisper, doctor, lan — and offers its fixes on the spot.
+ * The system category also carries one aggregated LAN finding (drift or
+ * a pinned device not answering) when `dw lan check` is not clean; LAN
+ * drift is never auto-fixed, sonic only points at the router/private-MAC
+ * cause and prints the pin + export updates.
  *
  * Never auto-fixed: secrets (point only), AWS/cloud changes, committing a
  * dirty worktree, force-push, merge, permanent delete. Mutating fixes
@@ -29,6 +33,7 @@ import { angelList, angelSnapshot } from './angel.js';
 import { helpWithPortrait } from './banners.js';
 import { cybermanChecks, cybermanCommand } from './cyberman.js';
 import { exterminateDalek, formatBytes, scanDalek, type DalekReport } from './dalek.js';
+import { checkLan, lanExportSnippet, type LanReport } from './lan.js';
 import { whisperScan, type WhisperFinding } from './whisper.js';
 import type { TardisCheckResult } from './tardis.js';
 
@@ -72,6 +77,8 @@ export interface SonicOptions {
   whisper?: (target: string) => Promise<WhisperFinding[]>;
   /** Inject AWS identity probe (tests): true valid, false invalid, undefined skip. */
   awsIdentity?: () => Promise<boolean | undefined>;
+  /** Inject LAN check report (tests); defaults to the real dw lan check. */
+  lanCheck?: () => Promise<LanReport>;
   /** Inject disk usage percent for home (tests); undefined skips. */
   diskPercent?: () => Promise<number | undefined>;
   /** Inject Time Machine latest-backup age in ms (tests); undefined skips. */
@@ -87,7 +94,15 @@ export const SONIC_SCOPES: readonly SonicCategory[] = [
   'backup',
   'diagnostics',
 ];
-export const SONIC_TARGETS = ['angel', 'dalek', 'cyberman', 'tardis', 'whisper', 'doctor'] as const;
+export const SONIC_TARGETS = [
+  'angel',
+  'dalek',
+  'cyberman',
+  'tardis',
+  'whisper',
+  'doctor',
+  'lan',
+] as const;
 
 const SNAPSHOT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const TIME_MACHINE_STALE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -264,6 +279,54 @@ async function awsFindings(options: SonicOptions): Promise<SonicFinding[]> {
   ];
 }
 
+/**
+ * One aggregated LAN finding, only when the pinned-device board is not
+ * clean (drift or not answering). Never auto-fixed: the fix label points
+ * at the router reservation / private Wi-Fi MAC and prints the pin +
+ * export updates to run by hand.
+ */
+async function lanFindings(options: SonicOptions): Promise<SonicFinding[]> {
+  const env = options.env ?? process.env;
+  const home = options.home ?? env.HOME ?? os.homedir();
+  const report = await (options.lanCheck ? options.lanCheck() : checkLan({ env, home })).catch(
+    () => undefined,
+  );
+  if (!report || report.ok) return [];
+
+  const problems = report.devices.filter((device) => !device.answering || device.drifts.length > 0);
+  const evidence = problems
+    .map((device) =>
+      device.drifts.length > 0
+        ? `${device.name} DRIFT (${device.drifts.map((drift) => drift.evidence).join('; ')})`
+        : `${device.name} not answering at ${device.expectedIp}`,
+    )
+    .join('; ');
+  const updates: string[] = [];
+  for (const device of problems) {
+    const foundIp = device.drifts.find((drift) => drift.foundIp)?.foundIp;
+    if (foundIp) {
+      updates.push(`dw lan expect ${device.name} ${foundIp}`);
+      const snippet = lanExportSnippet(device.name, foundIp);
+      if (snippet) updates.push(snippet);
+    } else if (device.drifts.some((drift) => drift.kind === 'env-mismatch')) {
+      const snippet = lanExportSnippet(device.name, device.expectedIp);
+      if (snippet) updates.push(snippet);
+    }
+  }
+  return [
+    {
+      key: 'system:lan',
+      category: 'system',
+      severity: 'medium',
+      title: 'LAN pinned device drift / not answering',
+      evidence: `${report.answering}/${report.total} answering, ${report.driftDevices} drift — ${evidence}.`,
+      fixLabel:
+        'no automatic fix — check the router reservation / private Wi-Fi MAC (dw lan check)' +
+        (updates.length > 0 ? `; if the new address is right: ${updates.join(' && ')}` : ''),
+    },
+  ];
+}
+
 async function systemFindings(options: SonicOptions): Promise<SonicFinding[]> {
   const env = options.env ?? process.env;
   const home = options.home ?? env.HOME ?? os.homedir();
@@ -328,6 +391,8 @@ async function systemFindings(options: SonicOptions): Promise<SonicFinding[]> {
         return undefined;
       }
     });
+  findings.push(...(await lanFindings(options)));
+
   const tmAge = await timeMachineAge().catch(() => undefined);
   if (tmAge !== undefined && tmAge > TIME_MACHINE_STALE_MS) {
     findings.push({
@@ -472,6 +537,8 @@ export async function sonicScan(
       return systemFindings(options);
     case 'whisper':
       return diagnosticsFindings(options);
+    case 'lan':
+      return lanFindings(options);
     case 'doctor':
       return sonicScan({ kind: 'all' }, options);
   }
@@ -597,8 +664,9 @@ const SONIC_HELP = [
   'scan [SCOPE]   Read-only numbered findings across the toolbox: git',
   '               (every repo in ~/Documents/Code: dirty, behind/ahead,',
   '               no remote, detached HEAD, whitespace), aws identity,',
-  '               system (Cyberman systems, disk, Time Machine),',
-  '               backup (Angel snapshot age, Dalek junk), diagnostics',
+  '               system (Cyberman systems, LAN pinned-device drift,',
+  '               disk, Time Machine), backup (Angel snapshot age,',
+  '               Dalek junk), diagnostics',
   '               (Whisper count). SCOPE is git|aws|system|backup|',
   '               diagnostics or a repo name. Exit 0 clean, 1 findings.',
   'fix [N|SCOPE]  Re-scan, then walk findings with a per-item yes/no,',
@@ -609,8 +677,10 @@ const SONIC_HELP = [
   '               and refuses if it no longer matches. Mutating fixes',
   '               need a terminal yes; non-TTY refuses.',
   '<target>       Point at one thing: a repo name, angel, dalek,',
-  '               cyberman, tardis, whisper, or doctor. Diagnoses just',
-  '               that and offers its fixes on the spot.',
+  '               cyberman, tardis, whisper, doctor, or lan. Diagnoses',
+  '               just that and offers its fixes on the spot. lan is',
+  '               point-only: drift fixes are router/private-MAC work',
+  '               plus dw lan expect and the printed export update.',
   '',
   'Never auto-fixed: secrets (sonic only points), AWS/cloud changes,',
   'committing a dirty worktree, force-push, merge, permanent delete.',

@@ -62,6 +62,7 @@ const commands = [
   'whisper',
   'tardis',
   'cyberman',
+  'lan',
 ];
 
 /** Old one-word names: permanent aliases, checked but not counted. */
@@ -158,7 +159,7 @@ describe('legacy CLI command parity', () => {
     expect(packageJson.bin).toEqual({ dw: './dist/cli.js' });
   });
 
-  it('registers all 55 canonical leaf commands (git sync dispatched separately)', async () => {
+  it('registers all 56 canonical leaf commands (git sync dispatched separately)', async () => {
     const source = await readFile(new URL('../../src/cli.ts', import.meta.url), 'utf8');
 
     const routesMatch = source.match(/const routes:[\s\S]*?=\s*\{([\s\S]*?)\n\};/);
@@ -173,8 +174,8 @@ describe('legacy CLI command parity', () => {
       ...routesMatch[1].matchAll(/^\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_$][\w$]*))\s*:/gm),
     ].map((match) => match[1] ?? match[2] ?? match[3]);
 
-    expect(commands).toHaveLength(55);
-    expect(registeredCommands).toHaveLength(54);
+    expect(commands).toHaveLength(56);
+    expect(registeredCommands).toHaveLength(55);
     expect(new Set(registeredCommands)).toEqual(
       new Set(commands.filter((command) => command !== 'git sync')),
     );
@@ -213,6 +214,9 @@ describe('legacy CLI command parity', () => {
     const mac = section('MAC & SYSTEM', 'BACKUP & RECOVERY');
     expect(mac).toContain("'tardis'");
     expect(mac).toContain("'cyberman'");
+    // lan sits with tardis/cyberman in Mac & System (not roster, no portrait).
+    expect(mac).toContain("'lan'");
+    expect(mac.indexOf("'lan'")).toBeGreaterThan(mac.indexOf("'cyberman'"));
     const backup = section('BACKUP & RECOVERY', 'DIAGNOSTICS & TESTS');
     expect(backup).toContain("'angel'");
     expect(backup).toContain("'dalek'");
@@ -252,7 +256,7 @@ describe('legacy CLI command parity', () => {
         `old name ${oldName} should not be a group row`,
       ).not.toContain(`'${oldName}'`);
     }
-    for (const name of ['dalek', 'angel', 'tardis', 'cyberman']) {
+    for (const name of ['dalek', 'angel', 'tardis', 'cyberman', 'lan']) {
       expect(diagnostics, `${name} should not be grouped under Diagnostics`).not.toContain(
         `'${name}'`,
       );
@@ -288,7 +292,7 @@ describe('legacy CLI command parity', () => {
     for (const name of commands) {
       expect(reference, 'CLI reference should document ' + name).toContain('### ' + name);
     }
-    expect(reference.match(/^### /gm)).toHaveLength(55);
+    expect(reference.match(/^### /gm)).toHaveLength(56);
     expect(reference).toContain('exact interactive confirmation');
     expect(reference).toContain('changes Git history and remote state');
   });
@@ -323,6 +327,7 @@ describe('legacy CLI command parity', () => {
       'cyberman',
       'sonic',
       'master',
+      'lan',
     ]);
 
     expect(source).toMatch(

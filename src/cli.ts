@@ -47,6 +47,7 @@ import { cybermanCommand } from './commands/cyberman.js';
 import { doctorBossCommand } from './commands/doctor.js';
 import { sonicCommand } from './commands/sonic.js';
 import { masterCommand } from './commands/master.js';
+import { lanCommand } from './commands/lan.js';
 import { commandAliases, resolveCommandAlias } from './commands/roster-aliases.js';
 import { sourceBackup, dataBackup, dataVerify, dataRestoreDrill } from './commands/backup.js';
 import {
@@ -82,7 +83,7 @@ const families: Readonly<Record<string, readonly string[]>> = {
 /**
  * Old one-word names are permanent aliases for the canonical two-word
  * names: they route identically, with no deprecation warning, and do not
- * inflate the 55 canonical leaf-command count. See `dw help aliases`.
+ * inflate the 56 canonical leaf-command count. See `dw help aliases`.
  */
 const legacyAliases: Readonly<Record<string, string>> = {
   status: 'git status',
@@ -252,6 +253,7 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   whisper: () => whisperCommand(args),
   tardis: () => tardisCommand(args),
   cyberman: () => cybermanCommand(args),
+  lan: () => lanCommand(args),
   'test self': () => toolkitSelfTest(),
   'test integration': () => runToolkitSuite('integration'),
   'test hardening': () => runToolkitSuite('hardening'),
@@ -295,6 +297,7 @@ const helpRows = [
   ['pi-health USER@HOST', 'Inspect Raspberry Pi over SSH'],
   ['tardis [--quiet] | back', 'Materialize the Cyberman setup: status board + Angel time travel'],
   ['cyberman [status|open|upgrade]', 'Cyberman device control: board, open, upgrade'],
+  ['lan check|list|expect', 'LAN pinned devices: answering board, drift detection'],
   ['backup source [PATH]', 'Create a source archive'],
   ['backup verify ARCHIVE.tar.gz', 'Verify archive readability and checksum'],
   ['angel snapshot|list|verify', "Weeping Angel backup snapshots — don't blink"],
@@ -368,6 +371,7 @@ function usage(): void {
         'pi-health',
         'tardis',
         'cyberman',
+        'lan',
       ],
     ],
     [
@@ -461,9 +465,9 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Usage: dw sonic scan [SCOPE]',
     '       dw sonic fix [N|SCOPE]',
     '       dw sonic <target>',
-    'Sonic screwdriver — point-and-buzz. The Doctor diagnoses; sonic acts. scan is read-only: numbered findings across git (every repo in ~/Documents/Code: dirty, behind/ahead, no remote, detached HEAD, whitespace), aws identity, system (Cyberman systems, disk, Time Machine), backup (Angel snapshot age, Dalek junk), and diagnostics (Whisper count), each with severity, evidence, and the fix named. SCOPE is git|aws|system|backup|diagnostics or a repo name; bare scan covers everything. Exit 0 when clean, 1 when findings exist.',
+    'Sonic screwdriver — point-and-buzz. The Doctor diagnoses; sonic acts. scan is read-only: numbered findings across git (every repo in ~/Documents/Code: dirty, behind/ahead, no remote, detached HEAD, whitespace), aws identity, system (Cyberman systems, LAN pinned-device drift, disk, Time Machine), backup (Angel snapshot age, Dalek junk), and diagnostics (Whisper count), each with severity, evidence, and the fix named. SCOPE is git|aws|system|backup|diagnostics or a repo name; bare scan covers everything. Exit 0 when clean, 1 when findings exist.',
     'fix re-scans, then walks findings with a per-item yes/no, delegating to existing safe actions only: dw git sync, dw angel snapshot, dw dalek exterminate (dry-run preview first, Trash only), dw cyberman upgrade. fix N acts on numbered finding N from a fresh scan and refuses if it no longer matches. Mutating fixes need a terminal yes; non-TTY refuses with a clear message.',
-    'dw sonic <target> points at one thing — a repo name, angel, dalek, cyberman, tardis, whisper, or doctor — diagnoses just that, and offers its fixes on the spot. Unknown target/scope exits 2 listing valid scopes and targets.',
+    'dw sonic <target> points at one thing — a repo name, angel, dalek, cyberman, tardis, whisper, doctor, or lan — diagnoses just that, and offers its fixes on the spot. The system category also carries one aggregated LAN finding (pinned-device drift / not answering) when dw lan check is not clean; LAN drift is point-only, never auto-fixed. Unknown target/scope exits 2 listing valid scopes and targets.',
     'Never auto-fixed: secrets (sonic only points), AWS/cloud changes, committing a dirty worktree, force-push, merge, permanent delete. Angel snapshots taken by sonic still run the Whisper secret pre-scan and ask an extra explicit yes if the source whispers. Repo root defaults to ~/Documents/Code (DW_SONIC_CODE_ROOT). Portrait in help only; sonic runs clean, no sound or animation.',
   ],
   master: [
@@ -701,7 +705,7 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
   ],
   'test self': [
     'Usage: dw test self',
-    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 55 command help routes without requiring source or test files.',
+    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 56 command help routes without requiring source or test files.',
     'The separate test integration and test hardening commands require a source checkout; packaged installs exclude test files.',
     'Alias: dw self-test (permanent).',
   ],
@@ -732,6 +736,14 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'dw cyberman open opens the Command Center dashboard in the default browser and prints its URL.',
     'dw cyberman upgrade is MUTATING: it runs ~/bin/cc-update, the Command Center updater, streaming its output and propagating its exit code. If cc-update is not installed, it says so and does nothing.',
     'LAN hosts default to example addresses (phone 192.168.1.80, server 192.168.1.82), reuse the DW_TARDIS_* env vars, and accept DW_CYBERMAN_* as a fallback. Alias: dw cybermen.',
+  ],
+  lan: [
+    'Usage: dw lan [check] [--json]',
+    '       dw lan list [--json]',
+    '       dw lan expect <name> <ip> [mac]',
+    'LAN check — are the pinned devices still at their pinned addresses? dw lan alone is dw lan check: a board of known devices at their expected IPs (Mac agent TCP 8765, Moto G phone API TCP 8770, AiDot bulb ARP + ping, iPhone 7 server TCP 8000, gateway ping / TCP 80), read-only with 1.5s probe timeouts. Drift is flagged when the ARP MAC at the expected IP mismatches the recorded MAC, the recorded MAC is found at a different IP in the ARP table, or a DW_TARDIS_* export disagrees with a pinned config address. Exit 0 when all are answering with no drift, 1 otherwise; --json for machine output. No automatic fix — the board points at the router reservation / private Wi-Fi MAC and prints the dw lan expect + export updates to run by hand.',
+    'dw lan list shows the effective pins and where each came from. dw lan expect <name> <ip> [mac] pins a device (mac, moto, bulb, iphone, gateway, or a new lowercase name; optional recorded MAC enables ARP drift detection), writing ~/Library/Application Support/dw-toolbox/lan.json atomically at mode 0600; bad name/IP/MAC exits 2.',
+    "Expected addresses resolve config file first, then DW_TARDIS_PHONE_HOST / DW_TARDIS_SERVER_HOST / DW_TARDIS_MAC_AGENT_HOST, then the built-in defaults — Joseph's pinned map (192.168.254.79 Mac, .80 Moto G, .82 bulb, .86 iPhone 7, .254 gateway), editable via dw lan expect. DW_LAN_CONFIG overrides the config path. Not a roster command: no portrait. dw network stays the mac network diagnostics alias.",
   ],
   angel: [
     'Usage: dw angel snapshot [PATH] [--force-secrets]',
@@ -793,7 +805,7 @@ function printAliases(): void {
     '',
     'Old names are permanent aliases: they route identically to the canonical',
     'two-word names, with no deprecation warning, and do not add to the',
-    '55 canonical leaf commands.',
+    '56 canonical leaf commands.',
     '',
   ];
   for (const [oldName, canonical] of Object.entries(legacyAliases)) {
@@ -868,6 +880,7 @@ async function dispatch(): Promise<number> {
     if (topic === 'cyberman') return cybermanCommand(['--help']);
     if (topic === 'sonic') return sonicCommand(['--help']);
     if (topic === 'master') return masterCommand(['--help']);
+    if (topic === 'lan') return lanCommand(['--help']);
     if (topic === 'novnc') return noVncCommand(['--help']);
     if (topic === 'mcp') return mcpCommand(['--help']);
     if (topic === 'deploy') {
@@ -930,6 +943,7 @@ async function dispatch(): Promise<number> {
     'cyberman',
     'sonic',
     'master',
+    'lan',
   ].includes(command);
   if (!ownsHelp && (args.includes('--help') || args.includes('-h'))) {
     if (printCommandHelp(command)) return 0;

@@ -642,6 +642,7 @@ export async function toolkitSelfTest(): Promise<number> {
     'whisper',
     'tardis',
     'cyberman',
+    'lan',
   ];
   // Old one-word names stay as permanent aliases; checked, not counted.
   const aliasRequired: Readonly<Record<string, string>> = {
