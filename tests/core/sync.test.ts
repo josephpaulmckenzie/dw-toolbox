@@ -50,7 +50,9 @@ function successfulRunner(calls: string[][]): ProcessRunner {
   };
 }
 
-describe('syncProject', () => {
+// Each test builds a real git fixture (init/commit/push); give the
+// subprocess work headroom on loaded machines.
+describe('syncProject', { timeout: 30_000 }, () => {
   it('runs fetch, rebase, cc-update, and push in order', async () => {
     const { project } = await fixture();
     const calls: string[][] = [];

@@ -1,16 +1,20 @@
-import { readFile } from 'node:fs/promises';
+import { execFile, execFileSync } from 'node:child_process';
+import { readFile, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 const commands = [
-  'status',
-  'snapshot',
+  'git status',
+  'project snapshot',
   'doctor',
-  'test',
-  'preflight',
-  'release-check',
-  'sync',
-  'verify',
+  'project test',
+  'project preflight',
+  'git release-check',
+  'git sync',
+  'project verify',
   'deploy',
   'aws-whoami',
   'aws-audit',
@@ -32,8 +36,8 @@ const commands = [
   'mac-backup',
   'mac-startup',
   'pi-health',
-  'git-check',
-  'git-recovery',
+  'git check',
+  'git recovery',
   'backup',
   'backup-verify',
   'cleanup-preview',
@@ -43,13 +47,13 @@ const commands = [
   'data-verify',
   'data-restore-drill',
   'vault-integrity',
-  'config-check',
+  'project config-check',
   'node-audit',
   'playwright',
-  'report-json',
-  'self-test',
-  'integration-test',
-  'hardening-test',
+  'project report',
+  'test self',
+  'test integration',
+  'test hardening',
   'integration-audit',
   'dalek',
   'angel',
@@ -58,7 +62,78 @@ const commands = [
   'cyberman',
 ];
 
+/** Old one-word names: permanent aliases, checked but not counted. */
+const aliases: Readonly<Record<string, string>> = {
+  status: 'git status',
+  'git-check': 'git check',
+  'git-recovery': 'git recovery',
+  sync: 'git sync',
+  'release-check': 'git release-check',
+  snapshot: 'project snapshot',
+  test: 'project test',
+  preflight: 'project preflight',
+  verify: 'project verify',
+  'config-check': 'project config-check',
+  'report-json': 'project report',
+  'self-test': 'test self',
+  'integration-test': 'test integration',
+  'hardening-test': 'test hardening',
+};
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const cliPath = path.join(repoRoot, 'dist', 'cli.js');
+
+interface CliResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Run the built CLI exactly as a user would; CV_PROJECT_DIR is cleared. */
+function runCli(argv: string[], cwd: string = repoRoot): Promise<CliResult> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_COMPILE_CACHE: path.join(os.tmpdir(), 'dw-cli-test-cache'),
+  };
+  delete env.CV_PROJECT_DIR;
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [cliPath, ...argv],
+      { cwd, env, timeout: 30_000 },
+      (error, stdout, stderr) => {
+        const code =
+          error && typeof (error as { code?: unknown }).code === 'number'
+            ? ((error as { code: number }).code as number)
+            : error
+              ? 1
+              : 0;
+        resolve({ code, stdout, stderr });
+      },
+    );
+  });
+}
+
 describe('legacy CLI command parity', () => {
+  beforeAll(async () => {
+    // Dispatch tests run the built CLI; build once so dist matches src
+    // (skipped when dist is already newer than the dispatch sources).
+    const distMtime = await stat(cliPath)
+      .then((info) => info.mtimeMs)
+      .catch(() => 0);
+    const sourceMtimes = await Promise.all(
+      ['src/cli.ts', 'src/commands/special.ts', 'src/commands/roster-aliases.ts'].map((file) =>
+        stat(path.join(repoRoot, file)).then((info) => info.mtimeMs),
+      ),
+    );
+    if (distMtime > Math.max(...sourceMtimes)) return;
+    execFileSync(
+      process.execPath,
+      [path.join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.json'],
+      { cwd: repoRoot, stdio: 'pipe' },
+    );
+  }, 60_000);
+
   it('publishes only the dw executable so npm linking cannot replace legacy cv-bash', async () => {
     const packageJson = JSON.parse(
       await readFile(new URL('../../package.json', import.meta.url), 'utf8'),
@@ -67,7 +142,7 @@ describe('legacy CLI command parity', () => {
     expect(packageJson.bin).toEqual({ dw: './dist/cli.js' });
   });
 
-  it('registers all 47 legacy dispatcher names plus integration-audit, dalek, angel, whisper, tardis, and cyberman', async () => {
+  it('registers all 53 canonical leaf commands (git sync dispatched separately)', async () => {
     const source = await readFile(new URL('../../src/cli.ts', import.meta.url), 'utf8');
 
     const routesMatch = source.match(/const routes:[\s\S]*?=\s*\{([\s\S]*?)\n\};/);
@@ -82,12 +157,20 @@ describe('legacy CLI command parity', () => {
       ...routesMatch[1].matchAll(/^\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_$][\w$]*))\s*:/gm),
     ].map((match) => match[1] ?? match[2] ?? match[3]);
 
+    expect(commands).toHaveLength(53);
     expect(registeredCommands).toHaveLength(52);
     expect(new Set(registeredCommands)).toEqual(
-      new Set(commands.filter((command) => command !== 'sync')),
+      new Set(commands.filter((command) => command !== 'git sync')),
     );
 
-    expect(source).toMatch(/command\s*===\s*['"]sync['"]/);
+    expect(source).toMatch(/command\s*===\s*['"]git sync['"]/);
+    // Every old one-word name is registered as an alias, not a route.
+    for (const [oldName, canonical] of Object.entries(aliases)) {
+      expect(source, `alias ${oldName} -> ${canonical}`).toMatch(
+        new RegExp(`(?:'${oldName}'|${oldName})\\s*:\\s*'${canonical}'`),
+      );
+      expect(registeredCommands).not.toContain(oldName);
+    }
   });
 
   it('documents the complete command catalog and supports named help topics', async () => {
@@ -96,12 +179,57 @@ describe('legacy CLI command parity', () => {
     expect(source).toContain('const helpRows = [');
     expect(source).toContain("if (command === 'help')");
     expect(source).toContain('function printCommandHelp(name: string)');
-    for (const name of [
-      ...commands.filter((command) => command !== 'sync'),
-      'sync',
-      'integration-audit',
-    ]) {
+    for (const name of commands) {
       expect(source, `help catalog should include ${name}`).toContain(`['${name}`);
+    }
+  });
+
+  it('groups roster commands by function in the help catalog', async () => {
+    const source = await readFile(new URL('../../src/cli.ts', import.meta.url), 'utf8');
+    const groups = source.slice(source.indexOf('const groups'), source.indexOf('const lines'));
+    const section = (heading: string, next?: string): string => {
+      const start = groups.indexOf(`'${heading}'`);
+      expect(start, `help should have a ${heading} section`).toBeGreaterThanOrEqual(0);
+      return groups.slice(start, next ? groups.indexOf(`'${next}'`, start) : undefined);
+    };
+
+    // No single roster section: each enemy lives with its functional peers.
+    const mac = section('MAC & SYSTEM', 'BACKUP & RECOVERY');
+    expect(mac).toContain("'tardis'");
+    expect(mac).toContain("'cyberman'");
+    const backup = section('BACKUP & RECOVERY', 'DIAGNOSTICS & TESTS');
+    expect(backup).toContain("'angel'");
+    expect(backup).toContain("'dalek'");
+    const projectGit = section('PROJECT & GIT', 'AWS · INSPECTION & OPERATIONS');
+    for (const name of [
+      'git status',
+      'project snapshot',
+      'project test',
+      'project preflight',
+      'git release-check',
+      'git sync',
+      'project verify',
+      'git check',
+      'git recovery',
+      'project config-check',
+    ]) {
+      expect(projectGit, `${name} should stay in PROJECT & GIT`).toContain(`'${name}'`);
+    }
+    const diagnostics = section('DIAGNOSTICS & TESTS');
+    expect(diagnostics).toContain("'whisper'");
+    for (const name of ['project report', 'test self', 'test integration', 'test hardening']) {
+      expect(diagnostics, `${name} should stay in DIAGNOSTICS & TESTS`).toContain(`'${name}'`);
+    }
+    for (const oldName of Object.keys(aliases)) {
+      expect(
+        projectGit + diagnostics,
+        `old name ${oldName} should not be a group row`,
+      ).not.toContain(`'${oldName}'`);
+    }
+    for (const name of ['dalek', 'angel', 'tardis', 'cyberman']) {
+      expect(diagnostics, `${name} should not be grouped under Diagnostics`).not.toContain(
+        `'${name}'`,
+      );
     }
   });
 
@@ -109,7 +237,7 @@ describe('legacy CLI command parity', () => {
     const source = await readFile(new URL('../../src/cli.ts', import.meta.url), 'utf8');
 
     expect(source).toContain('const detailedHelp:');
-    expect(source).toContain("if (topic === 'verify') return verifyCommand(['--help'])");
+    expect(source).toContain("if (topic === 'project verify') return verifyCommand(['--help'])");
     expect(source).toContain(
       "if (topic === 'integration-audit') return integrationAuditCommand(['--help'])",
     );
@@ -157,7 +285,7 @@ describe('legacy CLI command parity', () => {
     );
 
     expect(ownedCommands).toEqual([
-      'verify',
+      'project verify',
       'deploy',
       'novnc',
       'mcp',
@@ -174,7 +302,7 @@ describe('legacy CLI command parity', () => {
     );
   });
 
-  it('resolves the self-test project root with platform-safe file URL conversion', async () => {
+  it('resolves the test self project root with platform-safe file URL conversion', async () => {
     const source = await readFile(
       new URL('../../src/commands/special.ts', import.meta.url),
       'utf8',
@@ -198,4 +326,146 @@ describe('legacy CLI command parity', () => {
     expect(inventory).toContain('whisper');
     expect(inventory).toContain('Full behavioral parity still requires');
   });
+});
+
+describe('Phase 1 namespace dispatch', () => {
+  it('routes canonical and alias spellings to identical help for every rename', async () => {
+    const renames = Object.entries(aliases).filter(([oldName]) => oldName !== 'test');
+    // Collision ('test') is covered separately below. Spawns run in
+    // parallel so the suite stays fast on small machines.
+    const results = [];
+    for (let i = 0; i < renames.length; i += 4) {
+      results.push(
+        ...(await Promise.all(
+          renames.slice(i, i + 4).map(async ([oldName, canonical]) => ({
+            oldName,
+            canonical,
+            canonicalHelp: await runCli([...canonical.split(' '), '--help']),
+            aliasHelp: await runCli([oldName, '--help']),
+          })),
+        )),
+      );
+    }
+    for (const { oldName, canonical, canonicalHelp, aliasHelp } of results) {
+      expect(canonicalHelp.code, `dw ${canonical} --help`).toBe(0);
+      expect(aliasHelp.code, `dw ${oldName} --help`).toBe(0);
+      expect(aliasHelp.stdout, `dw ${oldName} --help should match dw ${canonical} --help`).toBe(
+        canonicalHelp.stdout,
+      );
+      expect(canonicalHelp.stdout).toContain(`Usage: dw ${canonical}`);
+    }
+  }, 60_000);
+
+  it('resolves the dw test collision: path/nothing is project test, members are the family', async () => {
+    // dw test --help: family help listing members, with the alias note.
+    const familyHelp = await runCli(['test', '--help']);
+    expect(familyHelp.code).toBe(0);
+    expect(familyHelp.stdout).toContain('Usage: dw test COMMAND');
+    for (const member of ['self', 'integration', 'hardening']) {
+      expect(familyHelp.stdout).toContain(`dw test ${member}`);
+    }
+    expect(familyHelp.stdout).toContain('dw test [PATH] is the permanent alias');
+    expect(familyHelp.stdout).toContain('dw project test');
+
+    // dw project test --help: the project test help itself.
+    const projectTestHelp = await runCli(['project', 'test', '--help']);
+    expect(projectTestHelp.code).toBe(0);
+    expect(projectTestHelp.stdout).toContain('Usage: dw project test [PROJECT_PATH]');
+
+    // dw test <path> and dw project test <path> dispatch identically.
+    const aliasPath = await runCli(['test', '/nonexistent-dw-namespace1']);
+    const canonicalPath = await runCli(['project', 'test', '/nonexistent-dw-namespace1']);
+    expect(aliasPath.code).toBe(canonicalPath.code);
+    expect(aliasPath.stderr).toBe(canonicalPath.stderr);
+    expect(aliasPath.stderr).toContain('Project directory does not exist');
+
+    // dw test alone in an empty directory is project test (no package.json),
+    // not family help.
+    const alone = await runCli(['test'], os.tmpdir());
+    expect(alone.code).toBe(1);
+    expect(alone.stderr).toContain('No package.json');
+
+    // Family members route (alias equivalence is covered in the loop above).
+    const memberHelp = await runCli(['test', 'self', '--help']);
+    expect(memberHelp.code).toBe(0);
+    expect(memberHelp.stdout).toContain('Usage: dw test self');
+  }, 60_000);
+
+  it('prints family help for dw git / dw project alone and with --help', async () => {
+    const [gitHelp, gitAlone, projectHelp, projectAlone, testHelp] = await Promise.all([
+      runCli(['git', '--help']),
+      runCli(['git']),
+      runCli(['project', '--help']),
+      runCli(['project']),
+      runCli(['test', '--help']),
+    ]);
+    for (const [head, result] of [
+      ['git', gitHelp],
+      ['git', gitAlone],
+      ['project', projectHelp],
+      ['project', projectAlone],
+      ['test', testHelp],
+    ] as const) {
+      expect(result.code, `dw ${head} family help`).toBe(0);
+      expect(result.stdout).toContain(`Usage: dw ${head} COMMAND`);
+    }
+    expect(gitAlone.stdout).toBe(gitHelp.stdout);
+    expect(projectAlone.stdout).toBe(projectHelp.stdout);
+    for (const member of ['status', 'check', 'recovery', 'sync', 'release-check']) {
+      expect(gitHelp.stdout).toContain(`dw git ${member}`);
+    }
+    for (const member of ['snapshot', 'test', 'preflight', 'verify', 'config-check', 'report']) {
+      expect(projectHelp.stdout).toContain(`dw project ${member}`);
+    }
+  }, 60_000);
+
+  it('rejects unknown family members with exit 2 listing the members', async () => {
+    for (const head of ['git', 'project'] as const) {
+      const result = await runCli([head, 'bogus']);
+      expect(result.code, `dw ${head} bogus`).toBe(2);
+      expect(result.stderr).toContain(`Unknown dw ${head} command: bogus`);
+      expect(result.stderr).toContain('Members:');
+      expect(result.stderr).toContain(`dw ${head} `);
+    }
+    const badTopic = await runCli(['help', 'git', 'bogus']);
+    expect(badTopic.code).toBe(2);
+    expect(badTopic.stderr).toContain('Members:');
+  }, 60_000);
+
+  it('supports two-word help topics, alias topics, and dw help aliases', async () => {
+    const twoWord = await runCli(['help', 'git', 'status']);
+    expect(twoWord.code).toBe(0);
+    expect(twoWord.stdout).toContain('Usage: dw git status');
+
+    const aliasTopic = await runCli(['help', 'status']);
+    expect(aliasTopic.stdout).toBe(twoWord.stdout);
+
+    const familyTopic = await runCli(['help', 'git']);
+    expect(familyTopic.code).toBe(0);
+    expect(familyTopic.stdout).toContain('Usage: dw git COMMAND');
+
+    const testTopic = await runCli(['help', 'test']);
+    expect(testTopic.stdout).toContain('Usage: dw test COMMAND');
+    const testSelfTopic = await runCli(['help', 'test', 'self']);
+    expect(testSelfTopic.stdout).toContain('Usage: dw test self');
+
+    const aliasesHelp = await runCli(['help', 'aliases']);
+    expect(aliasesHelp.code).toBe(0);
+    for (const [oldName, canonical] of Object.entries(aliases)) {
+      expect(aliasesHelp.stdout).toContain(`dw ${oldName}`);
+      expect(aliasesHelp.stdout).toContain(`-> dw ${canonical}`);
+    }
+    for (const roster of ['daleks', 'angels', 'whisperman', 'whispermen', 'cybermen']) {
+      expect(aliasesHelp.stdout).toContain(`dw ${roster}`);
+    }
+
+    const mainHelp = await runCli(['--help']);
+    expect(mainHelp.code).toBe(0);
+    expect(mainHelp.stdout).toContain('git status [PATH]');
+    expect(mainHelp.stdout).toContain('project report [PATH]');
+    expect(mainHelp.stdout).toContain('test self');
+    expect(mainHelp.stdout).toContain('dw help aliases');
+    expect(mainHelp.stdout).not.toContain('  status [PATH]');
+    expect(mainHelp.stdout).not.toContain('  self-test');
+  }, 60_000);
 });

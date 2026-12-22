@@ -1,6 +1,6 @@
 # DW Toolbox CLI reference
 
-Complete command syntax, behavior, defaults, and safety boundaries for the TypeScript CLI. Use dw --help for the compact catalog, dw help COMMAND or dw COMMAND --help for command help.
+Complete command syntax, behavior, defaults, and safety boundaries for the TypeScript CLI. Use dw --help for the compact catalog, dw help COMMAND or dw COMMAND --help for command help. Canonical names below include the Phase 1 two-word families (`dw git …`, `dw project …`, `dw test …`); every old one-word name remains a permanent alias — run `dw help aliases` for the table. `dw git --help`, `dw project --help`, and `dw test --help` list each family; note `dw test [PATH]` is the alias for `dw project test [PATH]`, while `dw test self|integration|hardening` are the test family.
 
 The legacy migration comparison and command-by-command verification status are documented in [legacy-parity-audit.md](legacy-parity-audit.md).
 
@@ -10,32 +10,36 @@ The legacy migration comparison and command-by-command verification status are d
 dw COMMAND [ARGUMENTS]
 dw help [COMMAND]
 dw COMMAND --help
+dw git|project|test --help
+dw help aliases
 ```
 
 - Project commands resolve paths in this order: explicit path, CV_PROJECT_DIR, then the current working directory.
 - AWS region defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2 for commands that accept a region.
 - AWS inspection commands are read-only. aws-dynamodb-backup creates a billable backup only after exact interactive confirmation. deploy delegates to the guarded deployment container.
-- sync rebases and pushes; it changes Git history and remote state.
+- git sync rebases and pushes; it changes Git history and remote state.
 - Help output is descriptive, not authorization to perform an operation. No AWS resource is created or modified by help commands.
 
 ## Commands
 
-### status
+### git status
 
 ```text
-Usage: dw status [PROJECT_PATH]
+Usage: dw git status [PROJECT_PATH]
 
 Shows the selected repository branch, HEAD commit, working-tree changes, recent commits, Node/npm versions, and package scripts.
 
 PROJECT_PATH defaults to CV_PROJECT_DIR, then the current directory.
 
-Example: dw status ~/Documents/Code/collectors-vault
+Example: dw git status ~/Documents/Code/collectors-vault
+
+Alias: dw status (permanent).
 ```
 
-### snapshot
+### project snapshot
 
 ```text
-Usage: dw snapshot [PROJECT_PATH]
+Usage: dw project snapshot [PROJECT_PATH]
 
 Writes a timestamped local diagnostic snapshot with repository, runtime, package-script, and disk information.
 
@@ -45,51 +49,55 @@ Review the generated report before sharing it because it contains local environm
 ### doctor
 
 ```text
-Usage: dw doctor [PROJECT_PATH]
+Usage: dw doctor [PROJECT_PATH] [--quiet] [--no-animation]
 
-Checks the local development environment and project prerequisites, including Node, npm, Git, Docker/Colima, AWS CLI, SAM, Python, Playwright, and toolkit container availability. It also reports source/encrypted backup destinations, age/GPG availability, and Time Machine destination status.
+The Doctor is the boss command. With a PROJECT_PATH, checks the local development environment and project prerequisites, including Node, npm, Git, Docker/Colima, AWS CLI, SAM, Python, Playwright, and toolkit container availability. It also reports source/encrypted backup destinations, age/GPG availability, and Time Machine destination status. That path mode is unchanged from the original doctor.
 
-This is diagnostic; it does not install missing tools, create backup destinations, or modify cloud resources.
+With no path, runs that same prerequisite check for the default project (CV_PROJECT_DIR, then the current directory), then conducts the whole roster as one checkup: Cyberman systems answering (N/4), Dalek reclaimable junk summary, latest Weeping Angel snapshot and its age, and a Whisper sweep of the current directory when it is a git repo (finding count only, values never shown; skipped with a note otherwise). Ends with the Doctor verdict: healthy means every system answering, a snapshot no older than a week, and no whispered secrets. Dalek junk is reported but never makes the verdict unhealthy. Roster sections are read-only and never fatal; a failed section reports itself unavailable and becomes an attention item.
+
+This is diagnostic; it does not install missing tools, create backup destinations, delete junk, take snapshots, or modify cloud resources. Exit code is always 0, like the legacy doctor — the verdict line carries the health signal. No portrait: the Doctor is the boss, not an enemy.
 ```
 
-### test
+### project test
 
 ```text
-Usage: dw test [PROJECT_PATH]
+Usage: dw project test [PROJECT_PATH]
 
 Runs the project validation sequence configured by the toolkit. It may install locked dependencies if the project dependency directory is missing.
 ```
 
-### preflight
+### project preflight
 
 ```text
-Usage: dw preflight [PROJECT_PATH]
+Usage: dw project preflight [PROJECT_PATH]
 
 Checks repository cleanliness, required project files and scripts, Node version pinning, and Git whitespace before release work.
 ```
 
-### release-check
+### git release-check
 
 ```text
-Usage: dw release-check [PROJECT_PATH]
+Usage: dw git release-check [PROJECT_PATH]
 
 Fetches origin refs and reviews the current branch against origin/main. It does not merge, push, tag, or deploy.
 ```
 
-### sync
+### git sync
 
 ```text
-Usage: dw sync [PROJECT_PATH]
+Usage: dw git sync [PROJECT_PATH]
 
 Fetches origin, rebases the current branch onto origin/main, runs cc-update, and pushes. Requires a clean working tree and a valid origin remote.
 
-WARNING: This changes Git history and pushes to the remote. Inspect status and release-check first.
+WARNING: This changes Git history and pushes to the remote. Inspect dw git status and dw git release-check first.
+
+Alias: dw sync (permanent).
 ```
 
-### verify
+### project verify
 
 ```text
-Usage: dw verify [PROJECT_PATH] [OPTIONS]
+Usage: dw project verify [PROJECT_PATH] [OPTIONS]
 Runs the pinned Linux verification workflow using the configured Colima/Docker environment.
 PROJECT_PATH or --repo PATH / -C PATH selects the repository. --browser all|chromium|webkit selects E2E browser coverage (default: all).
 --skip-check skips the project check command; --skip-build skips the build; --skip-e2e skips browser tests.
@@ -110,26 +118,26 @@ Examples: dw deploy --help | dw deploy --resume CHANGE_SET_NAME
 This command can initiate a cloud deployment only through the guarded container workflow.
 ```
 
-### git-check
+### git check
 
 ```text
-Usage: dw git-check [PROJECT_PATH]
+Usage: dw git check [PROJECT_PATH]
 
 Reports branch and working-tree state, tracked diff summaries, whitespace errors, and untracked non-ignored files. Read-only.
 ```
 
-### git-recovery
+### git recovery
 
 ```text
-Usage: dw git-recovery [PROJECT_PATH]
+Usage: dw git recovery [PROJECT_PATH]
 
 Inspects local branches, stashes, reflog entries, and unreachable commits to help recover Git work. Does not reset, prune, or update refs.
 ```
 
-### config-check
+### project config-check
 
 ```text
-Usage: dw config-check [PROJECT_PATH]
+Usage: dw project config-check [PROJECT_PATH]
 
 Parses JSON configuration files while excluding dependency and build-output directories. Does not rewrite files.
 ```
@@ -432,38 +440,40 @@ Inspects Python and Playwright availability and reports project E2E runner usage
 Diagnostic only; does not install browsers, packages, or system dependencies.
 ```
 
-### report-json
+### project report
 
 ```text
-Usage: dw report-json [PROJECT_PATH]
+Usage: dw project report [PROJECT_PATH]
 
 Writes a private JSON diagnostic report with selected local environment, runtime, Git, and project metadata.
 
 Review the report before sharing. It is not a database backup and does not include secret values.
 ```
 
-### self-test
+### test self
 
 ```text
-Usage: dw self-test
+Usage: dw test self
 
 In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 53 command help routes without requiring source or test files.
 
-The separate integration-test and hardening-test commands require a source checkout; packaged installs report this clearly because test files are excluded.
+The separate test integration and test hardening commands require a source checkout; packaged installs report this clearly because test files are excluded.
+
+Alias: dw self-test (permanent).
 ```
 
-### integration-test
+### test integration
 
 ```text
-Usage: dw integration-test
+Usage: dw test integration
 
 Runs the focused mocked command integration test file through Vitest. Requires a DW Toolbox source checkout; packaged installs exclude test files and return a clear source-checkout-required message. No live service or cloud integration is invoked.
 ```
 
-### hardening-test
+### test hardening
 
 ```text
-Usage: dw hardening-test
+Usage: dw test hardening
 
 Runs the focused archive, URL, credential-redaction, and other hardening test file through Vitest.
 

@@ -209,7 +209,7 @@ export async function verifyCommand(args: readonly string[]): Promise<number> {
     if (a === '--help' || a === '-h') {
       process.stdout.write(
         [
-          'Usage: dw verify [PROJECT_PATH] [OPTIONS]',
+          'Usage: dw project verify [PROJECT_PATH] [OPTIONS]',
           'Runs the pinned Linux verification workflow using the configured Colima/Docker environment.',
           'PROJECT_PATH or --repo PATH / -C PATH selects the repository. --browser all|chromium|webkit selects E2E browser coverage (default: all).',
           '--skip-check skips the project check command; --skip-build skips the build; --skip-e2e skips browser tests.',
@@ -587,14 +587,14 @@ export async function runToolkitSuite(name: 'integration' | 'hardening'): Promis
 export async function toolkitSelfTest(): Promise<number> {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const required = [
-    'status',
-    'snapshot',
+    'git status',
+    'project snapshot',
     'doctor',
-    'test',
-    'preflight',
-    'release-check',
-    'sync',
-    'verify',
+    'project test',
+    'project preflight',
+    'git release-check',
+    'git sync',
+    'project verify',
     'deploy',
     'aws-whoami',
     'aws-audit',
@@ -616,8 +616,8 @@ export async function toolkitSelfTest(): Promise<number> {
     'mac-backup',
     'mac-startup',
     'pi-health',
-    'git-check',
-    'git-recovery',
+    'git check',
+    'git recovery',
     'backup',
     'backup-verify',
     'cleanup-preview',
@@ -627,13 +627,13 @@ export async function toolkitSelfTest(): Promise<number> {
     'data-verify',
     'data-restore-drill',
     'vault-integrity',
-    'config-check',
+    'project config-check',
     'node-audit',
     'playwright',
-    'report-json',
-    'self-test',
-    'integration-test',
-    'hardening-test',
+    'project report',
+    'test self',
+    'test integration',
+    'test hardening',
     'integration-audit',
     'dalek',
     'angel',
@@ -641,6 +641,23 @@ export async function toolkitSelfTest(): Promise<number> {
     'tardis',
     'cyberman',
   ];
+  // Old one-word names stay as permanent aliases; checked, not counted.
+  const aliasRequired: Readonly<Record<string, string>> = {
+    status: 'git status',
+    'git-check': 'git check',
+    'git-recovery': 'git recovery',
+    sync: 'git sync',
+    'release-check': 'git release-check',
+    snapshot: 'project snapshot',
+    test: 'project test',
+    preflight: 'project preflight',
+    verify: 'project verify',
+    'config-check': 'project config-check',
+    'report-json': 'project report',
+    'self-test': 'test self',
+    'integration-test': 'test integration',
+    'hardening-test': 'test hardening',
+  };
   const sourcePath = path.join(root, 'src', 'cli.ts');
   if (!(await has(sourcePath))) {
     const cliPath = path.join(root, 'dist', 'cli.js');
@@ -657,7 +674,11 @@ export async function toolkitSelfTest(): Promise<number> {
     }
     for (const name of required) {
       try {
-        const help = await commandOutput(process.execPath, [cliPath, 'help', name], root);
+        const help = await commandOutput(
+          process.execPath,
+          [cliPath, 'help', ...name.split(' ')],
+          root,
+        );
         if (!help.includes('Usage:')) throw new Error('usage line missing');
       } catch (error) {
         process.stderr.write(
@@ -670,8 +691,27 @@ export async function toolkitSelfTest(): Promise<number> {
         return 1;
       }
     }
+    for (const name of Object.keys(aliasRequired)) {
+      try {
+        const help = await commandOutput(process.execPath, [cliPath, 'help', name], root);
+        if (!help.includes('Usage:')) throw new Error('usage line missing');
+      } catch (error) {
+        process.stderr.write(
+          'Packaged CLI alias help failed for ' +
+            name +
+            ': ' +
+            (error instanceof Error ? error.message : String(error)) +
+            '\n',
+        );
+        return 1;
+      }
+    }
     process.stdout.write(
-      'Packaged CLI self-test PASSED (' + required.length + ' command help routes).\n',
+      'Packaged CLI self-test PASSED (' +
+        required.length +
+        ' command help routes, ' +
+        Object.keys(aliasRequired).length +
+        ' alias help routes).\n',
     );
     return 0;
   }
@@ -707,11 +747,23 @@ export async function toolkitSelfTest(): Promise<number> {
   );
 
   const missing = required.filter((name) =>
-    name === 'sync' ? !/command\s*===\s*['"]sync['"]/.test(source) : !registered.has(name),
+    name === 'git sync' ? !/command\s*===\s*['"]git sync['"]/.test(source) : !registered.has(name),
   );
 
   if (missing.length) {
     process.stderr.write('Missing CLI routes: ' + missing.join(', ') + '\n');
+    return 1;
+  }
+  const missingAliases = Object.entries(aliasRequired).filter(([oldName, canonical]) => {
+    const pattern = new RegExp("(?:'" + oldName + "'|" + oldName + ")\\s*:\\s*'" + canonical + "'");
+    return !pattern.test(source);
+  });
+  if (missingAliases.length) {
+    process.stderr.write(
+      'Missing CLI aliases: ' +
+        missingAliases.map(([oldName, canonical]) => oldName + ' -> ' + canonical).join(', ') +
+        '\n',
+    );
     return 1;
   }
   const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')) as {
@@ -723,7 +775,9 @@ export async function toolkitSelfTest(): Promise<number> {
       return 1;
     }
   process.stdout.write(
-    'All 47 legacy command names, integration-audit, and the Doctor Who roster commands (dalek, angel, whisper, tardis, cyberman) are registered.\n',
+    'All ' +
+      required.length +
+      ' canonical command names are registered; old one-word names remain as permanent aliases (dw help aliases).\n',
   );
   for (const suite of ['integration', 'hardening'] as const) {
     const code = await runToolkitSuite(suite);

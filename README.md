@@ -68,7 +68,7 @@ Build and run the CLI directly:
 ```sh
 npm run build
 node dist/cli.js help
-node dist/cli.js status
+node dist/cli.js git status
 ```
 
 On the author's Mac the installed `dw` command is a symlink at `~/bin/dw`
@@ -79,7 +79,7 @@ it with `ln -sf "$PWD/dist/cli.js" ~/bin/dw` if it ever goes missing.
 that global developer link with `npm unlink -g dw-toolbox`. The legacy Bash
 launcher is preserved separately as `~/bin/cv-bash`.
 
-Packed installs contain the compiled runtime and operator documentation, not the TypeScript source or test suite. The `prepack` hook rebuilds `dist`; packaged `dw self-test` validates all 53 command help routes. Focused integration and hardening test commands remain source-checkout-only.
+Packed installs contain the compiled runtime and operator documentation, not the TypeScript source or test suite. The `prepack` hook rebuilds `dist`; packaged `dw test self` validates all 53 command help routes. Focused integration and hardening test commands remain source-checkout-only.
 
 Use `dw` for the TypeScript CLI. Use `cv-bash` only when comparing against or temporarily falling back to the preserved Bash implementation.
 
@@ -97,19 +97,29 @@ Some commands own their own option parser and provide more detailed help than th
 
 The Doctor Who naming is not just decoration — each enemy has a job:
 
-| Who                | Job                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Cybermen**       | Device control. `dw cyberman` prints DELETE. DELETE. and lands a status board for the Cyberman systems — Command Center and CybermanMac agent on the Mac, the Moto G CybermanWatch phone API, the iPhone 7 CybermanServer; `dw cyberman open` opens the Command Center dashboard, and `dw cyberman upgrade` runs `~/bin/cc-update` (the one mutating roster subcommand). The Cybermen themselves live in separate Cyberman apps — CybermanWatch (Apple Watch ↔ Moto G bridge), Cyberman Command Center (Mac dashboard), and CybermanServer (jailbroken iPhone 7 home server). `dw sync` also runs `cc-update` as part of its fetch → rebase → update → push sequence. |
-| **Dalek**          | Cleanup. `dw dalek scan` finds reclaimable junk (Desktop screenshots, old Downloads installers/archives, duplicates, caches); `dw dalek exterminate` moves selected categories to the Trash. Dry-run by default — nothing moves without `--yes`, and nothing is ever permanently deleted.                                                                                                                                                                                                                                                                                                                                                                             |
-| **Weeping Angels** | Backups. `dw angel snapshot` captures a timestamped, checksummed archive so files don't disappear when you blink; `dw angel list` / `verify` check them, and `restore` is dry-run only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| **Whisper Men**    | Secret scanning. `dw whisper scan` hunts leaked tokens and passwords in a tree and whispers back where they are — file, line, and type only. Secret values are never printed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| **The TARDIS**     | Materialization + time travel. `dw tardis` fades the police box in with a synthesized wheeze-and-groan, then lands a status board for the whole Cyberman setup (Command Center and CybermanMac agent on the Mac, Moto G phone API, iPhone 7 server). `dw tardis back` travels to a Weeping Angel snapshot with dry-run restore instructions.                                                                                                                                                                                                                                                                                                                          |
+| Who                | Job                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **The Doctor**     | The boss — everything goes through him. `dw doctor` with no path runs the prerequisite check, then conducts the whole roster as one checkup: Cyberman systems answering, Dalek reclaimable junk, latest Angel snapshot and its age, Whisper sweep of the current repo, and a verdict. `dw doctor [PATH]` is the original prerequisite check, unchanged. No portrait — he's the boss, not an enemy.                                                                                                                                                                                                                                                                        |
+| **Cybermen**       | Device control. `dw cyberman` prints DELETE. DELETE. and lands a status board for the Cyberman systems — Command Center and CybermanMac agent on the Mac, the Moto G CybermanWatch phone API, the iPhone 7 CybermanServer; `dw cyberman open` opens the Command Center dashboard, and `dw cyberman upgrade` runs `~/bin/cc-update` (the one mutating roster subcommand). The Cybermen themselves live in separate Cyberman apps — CybermanWatch (Apple Watch ↔ Moto G bridge), Cyberman Command Center (Mac dashboard), and CybermanServer (jailbroken iPhone 7 home server). `dw git sync` also runs `cc-update` as part of its fetch → rebase → update → push sequence. |
+| **Dalek**          | Cleanup. `dw dalek scan` finds reclaimable junk (Desktop screenshots, old Downloads installers/archives, duplicates, caches); `dw dalek exterminate` moves selected categories to the Trash. Dry-run by default — nothing moves without `--yes`, and nothing is ever permanently deleted.                                                                                                                                                                                                                                                                                                                                                                                 |
+| **Weeping Angels** | Backups. `dw angel snapshot` captures a timestamped, checksummed archive so files don't disappear when you blink; `dw angel list` / `verify` check them, and `restore` is dry-run only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| **Whisper Men**    | Secret scanning. `dw whisper scan` hunts leaked tokens and passwords in a tree and whispers back where they are — file, line, and type only. Secret values are never printed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| **The TARDIS**     | Materialization + time travel. `dw tardis` fades the police box in with a synthesized wheeze-and-groan, then lands a status board for the whole Cyberman setup (Command Center and CybermanMac agent on the Mac, Moto G phone API, iPhone 7 server). `dw tardis back` travels to a Weeping Angel snapshot with dry-run restore instructions.                                                                                                                                                                                                                                                                                                                              |
 
-The rest of the commands keep their plain functional names (`status`,
-`sync`, `aws-audit`, …); only the roster commands got Doctor Who names.
-Roster aliases work too: `dw daleks`, `dw angels`, `dw whisperman`,
+Phase 1 namespaces (2026-12-21) group the plain functional commands
+into two-word families — `dw git …` (status, check, recovery, sync,
+release-check), `dw project …` (snapshot, test, preflight, verify,
+config-check, report), and `dw test …` (self, integration, hardening);
+`dw git --help`, `dw project --help`, and `dw test --help` list each
+family. The old one-word names (`dw status`, `dw sync`, `dw test`,
+`dw self-test`, …) are permanent aliases that route identically with
+no deprecation warning — `dw help aliases` prints the full table.
+One collision to know: `dw test [PATH]` still runs the project checks
+(alias for `dw project test`), while `dw test self|integration|hardening`
+are the test family and `dw test --help` shows that family. Roster
+aliases work too: `dw daleks`, `dw angels`, `dw whisperman`,
 `dw whispermen`, and `dw cybermen` route to the canonical commands
-(aliases don't inflate the command count). Roster portraits show in
+(aliases don't inflate the 53 canonical leaf-command count). Roster portraits show in
 help only (`dw dalek --help`, `dw cyberman --help`, …); command
 execution runs without art. `--quiet` / `--no-animation` are still
 accepted. The TARDIS materialization is the exception — that
@@ -117,23 +127,23 @@ animation is the command itself.
 
 ### Project and Git
 
-| Command                        | Purpose                                                         |
-| ------------------------------ | --------------------------------------------------------------- |
-| status [PROJECT_PATH]          | Branch, commit, worktree status, and recent history             |
-| doctor [PROJECT_PATH]          | Project prerequisites and expected files                        |
-| snapshot [PROJECT_PATH]        | Private diagnostic snapshot                                     |
-| preflight [PROJECT_PATH]       | Project readiness and required tooling                          |
-| test [PROJECT_PATH]            | Run supported project verification scripts                      |
-| release-check [PROJECT_PATH]   | Release readiness and Git state                                 |
-| sync [PROJECT_PATH]            | Fetch origin, rebase onto origin/main, run cc-update, then push |
-| git-check [PROJECT_PATH]       | Git state and whitespace errors                                 |
-| git-recovery [PROJECT_PATH]    | Read-only recovery inspection                                   |
-| config-check [PROJECT_PATH]    | Configuration inventory                                         |
-| vault-integrity [PROJECT_PATH] | Local project metadata/integrity prerequisites                  |
-| verify [OPTIONS]               | Pinned Linux verification workflow                              |
-| deploy [OPTIONS]               | Handoff to cv-deploy inside the configured deployment container |
+| Command                             | Purpose                                                         |
+| ----------------------------------- | --------------------------------------------------------------- |
+| git status [PROJECT_PATH]           | Branch, commit, worktree status, and recent history             |
+| doctor [PROJECT_PATH]               | The Doctor: prerequisites; no path adds the roster checkup      |
+| project snapshot [PROJECT_PATH]     | Private diagnostic snapshot                                     |
+| project preflight [PROJECT_PATH]    | Project readiness and required tooling                          |
+| project test [PROJECT_PATH]         | Run supported project verification scripts                      |
+| git release-check [PROJECT_PATH]    | Release readiness and Git state                                 |
+| git sync [PROJECT_PATH]             | Fetch origin, rebase onto origin/main, run cc-update, then push |
+| git check [PROJECT_PATH]            | Git state and whitespace errors                                 |
+| git recovery [PROJECT_PATH]         | Read-only recovery inspection                                   |
+| project config-check [PROJECT_PATH] | Configuration inventory                                         |
+| vault-integrity [PROJECT_PATH]      | Local project metadata/integrity prerequisites                  |
+| project verify [OPTIONS]            | Pinned Linux verification workflow                              |
+| deploy [OPTIONS]                    | Handoff to cv-deploy inside the configured deployment container |
 
-The sync command refuses a missing repository, detached HEAD, dirty worktree, missing origin, or an in-progress Git operation. It does not abort a failed rebase and does not force-push. Resolve any failed rebase manually before retrying.
+The git sync command refuses a missing repository, detached HEAD, dirty worktree, missing origin, or an in-progress Git operation. It does not abort a failed rebase and does not force-push. Resolve any failed rebase manually before retrying.
 
 ### AWS
 
@@ -197,10 +207,10 @@ Choose exactly one encryption mode: **--recipient** for age or **--gpg** for GPG
 | ------------------------------- | ------------------------------------------ |
 | mcp {start/stop/status/restart} | Existing MCP server/tunnel launchers       |
 | novnc [OPTIONS]                 | noVNC lab management                       |
-| report-json [PROJECT_PATH]      | Private machine-readable diagnostic report |
-| self-test                       | Source or packaged CLI self-test           |
-| integration-test                | Focused integration test suite             |
-| hardening-test                  | Focused hardening test suite               |
+| project report [PROJECT_PATH]   | Private machine-readable diagnostic report |
+| test self                       | Source or packaged CLI self-test           |
+| test integration                | Focused integration test suite             |
+| test hardening                  | Focused hardening test suite               |
 | integration-audit [OPTIONS]     | Consolidated local and integration audit   |
 
 ### Cybermen, Dalek, Angels, Whisper Men, and the TARDIS
@@ -322,7 +332,7 @@ dw whisper scan ~/Documents/Code/some-repo
 ### Verification options
 
 ```sh
-dw verify [PROJECT_PATH] [OPTIONS]
+dw project verify [PROJECT_PATH] [OPTIONS]
 ```
 
 | Option                        | Purpose                                |
@@ -366,6 +376,10 @@ Run a focused local comparison without AWS or network checks:
 ./dw-parity-smoke.sh --only status,preflight,git-check,git-recovery,config-check,vault-integrity,cleanup-preview,playwright --no-aws --no-network
 ```
 
+The `--only`/`--skip` keys are the legacy one-word names on purpose: the
+script passes the same name to `cv-bash` (which only knows the legacy
+names) and to `dw` (where they are permanent aliases).
+
 Use `--keep-output DIRECTORY` to retain raw and normalized output for review. Treat those files as potentially sensitive: diagnostic output can contain local paths, host details, and AWS account metadata. The script excludes commands that mutate files, Git state, services, containers, backups, deployments, or cloud resources.
 
 ## Project selection
@@ -376,7 +390,7 @@ Project-oriented commands resolve the target in this order:
 2. CV_PROJECT_DIR.
 3. Current working directory.
 
-The verify command also supports saved project selection and its own --repo / --set-project options.
+The project verify command also supports saved project selection and its own --repo / --set-project options.
 
 ## Integration audit
 
@@ -414,9 +428,9 @@ The audit does not start or stop MCP processes, start Colima, modify AWS resourc
 - **Cybermen:** `cyberman` status checks are the same read-only probes; `cyberman open` only opens the local dashboard URL. `cyberman upgrade` is mutating — it runs the installed `~/bin/cc-update` Command Center updater and nothing else.
 - **Secret scanning:** Whisper reports file:line and secret type only; values are never printed, logged, or included in reports.
 - **Reports:** diagnostic reports use restrictive file permissions and avoid printing environment secret values.
-- **Git sync:** dirty trees, detached HEAD, missing upstream state, and in-progress operations stop the workflow. There is no force-push or automatic rebase abort. `release-check` performs a read-only fetch when `origin` exists, which updates local remote-tracking refs.
+- **Git sync:** dirty trees, detached HEAD, missing upstream state, and in-progress operations stop the workflow. There is no force-push or automatic rebase abort. `git release-check` performs a read-only fetch when `origin` exists, which updates local remote-tracking refs.
 - **Deployment:** the Mac-side command hands off to the established container program. The container owns AWS identity, change-set review, approval, execution, and health checks.
-- **Dependencies:** audit and diagnostic commands do not silently upgrade packages or install missing tools. The `test` command may run `npm ci --ignore-scripts` when `node_modules` is absent and a lockfile is present. `verify` may start Colima, pull/build its verification image, and run checks in a container.
+- **Dependencies:** audit and diagnostic commands do not silently upgrade packages or install missing tools. The `project test` command may run `npm ci --ignore-scripts` when `node_modules` is absent and a lockfile is present. `project verify` may start Colima, pull/build its verification image, and run checks in a container.
 
 Review command output before approving any operation that changes data or remote state.
 
@@ -451,7 +465,7 @@ Credentials are read through normal AWS CLI configuration and environment. Do no
 | npm run typecheck    | Type-check source and tests                                   |
 | npm test             | Run Vitest                                                    |
 | npm run build        | Compile TypeScript into dist/                                 |
-| npm run check        | Formatting, typecheck, tests, build, and CLI self-test        |
+| npm run check        | Formatting, typecheck, tests, build, and `dw test self`       |
 | npm run audit        | npm dependency audit                                          |
 
 Repository layout:
@@ -517,7 +531,7 @@ See [docs/migration-inventory.md](docs/migration-inventory.md) for command-by-co
 
 **AWS access is denied:** run dw aws-whoami to inspect the active identity. The toolkit does not change IAM permissions to repair access failures.
 
-**Git sync is refused:** run dw status, dw git-check, and dw git-recovery. Resolve dirty files or in-progress operations manually; do not discard changes just to make sync pass.
+**Git sync is refused:** run dw git status, dw git check, and dw git recovery. Resolve dirty files or in-progress operations manually; do not discard changes just to make git sync pass.
 
 ## Deliberately not renamed
 
@@ -534,8 +548,10 @@ as `cv`, so don't "fix" them without thinking about what depends on them:
   these would orphan existing config, logs, and saved state.
 - Container/image names such as `cv-toolkit-deploy`.
 
-Subcommand names (`status`, `sync`, `aws-audit`, …) also stayed the same;
-only the top-level command changed.
+Subcommand names stayed the same through that rename; the later Phase 1
+namespace rename (2026-12-21) made `git`/`project`/`test` families
+canonical (`dw git status`, `dw project test`, `dw test self`, …) while
+keeping every old one-word name as a permanent alias (`dw help aliases`).
 
 ## Rollback
 

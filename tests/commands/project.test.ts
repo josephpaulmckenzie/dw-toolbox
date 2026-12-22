@@ -23,8 +23,9 @@ async function createRepository(): Promise<string> {
   return repo;
 }
 
-describe('Git whitespace verification', () => {
-  it('returns a failure when git-check finds unstaged whitespace errors', async () => {
+// Real git/npm subprocess fixtures; headroom for loaded machines.
+describe('Git whitespace verification', { timeout: 30_000 }, () => {
+  it('returns a failure when git check finds unstaged whitespace errors', async () => {
     const repo = await createRepository();
     try {
       await writeFile(path.join(repo, 'tracked.txt'), 'added line with trailing whitespace   \n');
@@ -34,7 +35,7 @@ describe('Git whitespace verification', () => {
     }
   });
 
-  it('stops release-check when git diff --check finds whitespace errors', async () => {
+  it('stops git release-check when git diff --check finds whitespace errors', async () => {
     const repo = await createRepository();
     try {
       await writeFile(path.join(repo, 'tracked.txt'), 'added line with trailing whitespace   \n');
@@ -71,7 +72,7 @@ async function captureStdout(run: () => Promise<number>): Promise<{ code: number
   }
 }
 
-describe('info-loss parity restorations', () => {
+describe('info-loss parity restorations', { timeout: 30_000 }, () => {
   it('runs the legacy validation script sequence including check', async () => {
     const repo = await mkdtemp(path.join(tmpdir(), 'cv-test-sequence-'));
     try {

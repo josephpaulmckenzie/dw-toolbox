@@ -37,6 +37,9 @@ case "$TIMEOUT" in
 esac
 [ "$TIMEOUT" -gt 0 ] || { echo "--timeout must be > 0" >&2; exit 2; }
 
+# Keys are the legacy one-word names on purpose: the same name is passed to
+# cv-bash (legacy names only) and to dw, where they are permanent aliases
+# for the canonical two-word names (dw git status, dw project preflight, ...).
 COMMANDS='status|project|project
 preflight|project|project
 git-check|project|project

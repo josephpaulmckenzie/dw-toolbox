@@ -14,7 +14,6 @@ import {
   vaultIntegrityCommand,
 } from './commands/project.js';
 import {
-  doctorCommand,
   snapshotCommand,
   backupVerifyCommand,
   cleanupPreview,
@@ -45,7 +44,8 @@ import { angelCommand } from './commands/angel.js';
 import { whisperCommand } from './commands/whisper.js';
 import { tardisCommand } from './commands/tardis.js';
 import { cybermanCommand } from './commands/cyberman.js';
-import { resolveCommandAlias } from './commands/roster-aliases.js';
+import { doctorBossCommand } from './commands/doctor.js';
+import { commandAliases, resolveCommandAlias } from './commands/roster-aliases.js';
 import { sourceBackup, dataBackup, dataVerify, dataRestoreDrill } from './commands/backup.js';
 import {
   awsWhoami,
@@ -61,9 +61,96 @@ import {
   awsRecoveryInventory,
 } from './commands/aws.js';
 
-const [rawCommand, ...args] = process.argv.slice(2);
+/**
+ * Phase 1 namespaces: canonical two-word families. Members are the second
+ * token; `dw git status` is the canonical spelling of the old `dw status`.
+ */
+const families: Readonly<Record<string, readonly string[]>> = {
+  git: ['status', 'check', 'recovery', 'sync', 'release-check'],
+  project: ['snapshot', 'test', 'preflight', 'verify', 'config-check', 'report'],
+  test: ['self', 'integration', 'hardening'],
+};
 
-const command = rawCommand ? resolveCommandAlias(rawCommand) : rawCommand;
+/**
+ * Old one-word names are permanent aliases for the canonical two-word
+ * names: they route identically, with no deprecation warning, and do not
+ * inflate the 53 canonical leaf-command count. See `dw help aliases`.
+ */
+const legacyAliases: Readonly<Record<string, string>> = {
+  status: 'git status',
+  'git-check': 'git check',
+  'git-recovery': 'git recovery',
+  sync: 'git sync',
+  'release-check': 'git release-check',
+  snapshot: 'project snapshot',
+  test: 'project test',
+  preflight: 'project preflight',
+  verify: 'project verify',
+  'config-check': 'project config-check',
+  'report-json': 'project report',
+  'self-test': 'test self',
+  'integration-test': 'test integration',
+  'hardening-test': 'test hardening',
+};
+
+interface Invocation {
+  command?: string;
+  args: string[];
+  familyHelp?: string;
+  familyError?: string;
+}
+
+/**
+ * Resolve argv to a canonical command name plus its arguments.
+ *
+ * `dw git` / `dw project` alone (or with --help) print family help;
+ * an unknown family member is a usage error listing the members.
+ * The `test` head collides with the old `dw test [PATH]` alias for
+ * `project test`, so it resolves by the next token: `self`,
+ * `integration`, or `hardening` select the test family, `--help`/`-h`
+ * prints family help, and anything else (a path, flags, or nothing)
+ * is the `project test` alias exactly as before.
+ */
+function resolveInvocation(argv: string[]): Invocation {
+  const [rawCommand, ...rest] = argv;
+  if (!rawCommand) return { args: [] };
+
+  if (rawCommand === 'test') {
+    const member = rest[0];
+    if (member && families.test!.includes(member)) {
+      return { command: `test ${member}`, args: rest.slice(1) };
+    }
+    if (member === '--help' || member === '-h') {
+      return { command: 'test', args: rest, familyHelp: 'test' };
+    }
+    return { command: 'project test', args: rest };
+  }
+
+  const members = families[rawCommand];
+  if (members) {
+    const member = rest[0];
+    if (!member || member === '--help' || member === '-h' || member === 'help') {
+      return { command: rawCommand, args: rest, familyHelp: rawCommand };
+    }
+    if (members.includes(member)) {
+      return { command: `${rawCommand} ${member}`, args: rest.slice(1) };
+    }
+    return {
+      command: rawCommand,
+      args: rest,
+      familyError:
+        `Unknown dw ${rawCommand} command: ${member}\n` +
+        `Members: ${members.map((name) => `dw ${rawCommand} ${name}`).join(', ')}\n` +
+        `Run dw ${rawCommand} --help for the family catalog.\n`,
+    };
+  }
+
+  const alias = legacyAliases[rawCommand];
+  if (alias) return { command: alias, args: rest };
+  return { command: resolveCommandAlias(rawCommand), args: rest };
+}
+
+const { command, args, familyHelp, familyError } = resolveInvocation(process.argv.slice(2));
 
 const projectArgument = (): string => args[0] ?? process.env.CV_PROJECT_DIR ?? process.cwd();
 
@@ -71,17 +158,17 @@ const projectArgument = (): string => args[0] ?? process.env.CV_PROJECT_DIR ?? p
 type CommandHandler = () => Promise<number>;
 
 const routes: Readonly<Record<string, CommandHandler>> = {
-  status: () => statusCommand(projectArgument()),
-  preflight: () => preflightCommand(projectArgument()),
-  test: () => testCommand(projectArgument()),
-  'release-check': () => releaseCheckCommand(projectArgument()),
-  'git-check': () => gitCheckCommand(projectArgument()),
-  'git-recovery': () => gitRecoveryCommand(projectArgument()),
-  'config-check': () => configCheckCommand(projectArgument()),
+  'git status': () => statusCommand(projectArgument()),
+  'project preflight': () => preflightCommand(projectArgument()),
+  'project test': () => testCommand(projectArgument()),
+  'git release-check': () => releaseCheckCommand(projectArgument()),
+  'git check': () => gitCheckCommand(projectArgument()),
+  'git recovery': () => gitRecoveryCommand(projectArgument()),
+  'project config-check': () => configCheckCommand(projectArgument()),
   'vault-integrity': () => vaultIntegrityCommand(projectArgument()),
 
-  doctor: () => doctorCommand(projectArgument()),
-  snapshot: () => snapshotCommand(projectArgument()),
+  doctor: () => doctorBossCommand(args),
+  'project snapshot': () => snapshotCommand(projectArgument()),
   'backup-verify': () => backupVerifyCommand(args[0] ?? ''),
   'cleanup-preview': () => cleanupPreview(projectArgument()),
   'cleanup-safe': () => cleanupSafe(projectArgument(), args.includes('--yes') ? true : undefined),
@@ -112,9 +199,9 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   'data-verify': () => dataVerify(args[0] ?? ''),
   'data-restore-drill': () => dataRestoreDrill(args[0] ?? ''),
 
-  'report-json': () => jsonReport(projectArgument()),
+  'project report': () => jsonReport(projectArgument()),
   'recovery-plan': () => recoveryPlan(projectArgument()),
-  verify: () => verifyCommand(args),
+  'project verify': () => verifyCommand(args),
   deploy: () => deployCommand(args),
   novnc: () => noVncCommand(args),
   mcp: () => mcpCommand(args),
@@ -124,24 +211,24 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   whisper: () => whisperCommand(args),
   tardis: () => tardisCommand(args),
   cyberman: () => cybermanCommand(args),
-  'self-test': () => toolkitSelfTest(),
-  'integration-test': () => runToolkitSuite('integration'),
-  'hardening-test': () => runToolkitSuite('hardening'),
+  'test self': () => toolkitSelfTest(),
+  'test integration': () => runToolkitSuite('integration'),
+  'test hardening': () => runToolkitSuite('hardening'),
 };
 
 const helpRows = [
-  ['status [PATH]', 'Git branch, commit, worktree, and recent history'],
-  ['snapshot [PATH]', 'Write a timestamped local diagnostic report'],
-  ['doctor [PATH]', 'Check development prerequisites and integrations'],
-  ['test [PATH]', 'Run project checks in sequence'],
-  ['preflight [PATH]', 'Check repository readiness and prerequisites'],
-  ['release-check [PATH]', 'Review release readiness against origin/main'],
-  ['sync [PATH]', 'Fetch, rebase, run cc-update, and push'],
-  ['verify [OPTIONS]', 'Run pinned Linux verification and optional E2E'],
+  ['git status [PATH]', 'Git branch, commit, worktree, and recent history'],
+  ['project snapshot [PATH]', 'Write a timestamped local diagnostic report'],
+  ['doctor [PATH]', 'The Doctor: prerequisites, plus roster checkup with no path'],
+  ['project test [PATH]', 'Run project checks in sequence'],
+  ['project preflight [PATH]', 'Check repository readiness and prerequisites'],
+  ['git release-check [PATH]', 'Review release readiness against origin/main'],
+  ['git sync [PATH]', 'Fetch, rebase, run cc-update, and push'],
+  ['project verify [OPTIONS]', 'Run pinned Linux verification and optional E2E'],
   ['deploy [OPTIONS]', 'Hand off to guarded deployment container'],
-  ['git-check [PATH]', 'Inspect Git state and whitespace'],
-  ['git-recovery [PATH]', 'Inspect reflog, stashes, and unreachable commits'],
-  ['config-check [PATH]', 'Validate JSON configuration files'],
+  ['git check [PATH]', 'Inspect Git state and whitespace'],
+  ['git recovery [PATH]', 'Inspect reflog, stashes, and unreachable commits'],
+  ['project config-check [PATH]', 'Validate JSON configuration files'],
   ['vault-integrity [PATH]', 'Inspect project layout and data paths'],
   ['aws-whoami', 'Show active local AWS identity'],
   ['aws-audit [REGION]', 'Read-only CloudFormation, Lambda, and S3 inventory'],
@@ -163,26 +250,26 @@ const helpRows = [
   ['mac-backup', 'Inspect Time Machine status and destinations'],
   ['mac-startup', 'Inspect login items and LaunchAgents'],
   ['pi-health USER@HOST', 'Inspect Raspberry Pi over SSH'],
+  ['tardis [--quiet] | back', 'Materialize the Cyberman setup: status board + Angel time travel'],
+  ['cyberman [status|open|upgrade]', 'Cyberman device control: board, open, upgrade'],
   ['backup [PATH]', 'Create a source archive'],
   ['backup-verify ARCHIVE.tar.gz', 'Verify archive readability and checksum'],
+  ['angel snapshot|list|verify', "Weeping Angel backup snapshots — don't blink"],
   ['cleanup-preview [PATH]', 'Preview eligible cache cleanup targets'],
   ['cleanup-safe [PATH] [--yes]', 'Remove allowlisted caches after confirmation'],
+  ['dalek scan|exterminate', 'Exterminate junk: scan reclaimable space, trash selected categories'],
   ['recovery-plan [PATH]', 'Write a recovery-readiness report'],
   ['data-backup SOURCE [OPTIONS]', 'Create an encrypted local archive'],
   ['data-verify ARCHIVE', 'Verify encrypted archive and checksum'],
   ['data-restore-drill ARCHIVE', 'Restore into an isolated directory'],
   ['node-audit [PATH]', 'Inspect Node/npm versions and dependency health'],
   ['playwright [PATH]', 'Inspect Playwright and browser setup'],
-  ['report-json [PATH]', 'Write a private JSON diagnostic report'],
-  ['self-test', 'Validate source or packaged CLI installation'],
-  ['integration-test', 'Run mocked command integration tests'],
-  ['hardening-test', 'Run archive, URL, and credential safety tests'],
+  ['project report [PATH]', 'Write a private JSON diagnostic report'],
+  ['test self', 'Validate source or packaged CLI installation'],
+  ['test integration', 'Run mocked command integration tests'],
+  ['test hardening', 'Run archive, URL, and credential safety tests'],
   ['integration-audit [OPTIONS]', 'Run local and read-only integration diagnostics'],
-  ['dalek scan|exterminate', 'Exterminate junk: scan reclaimable space, trash selected categories'],
-  ['angel snapshot|list|verify', "Weeping Angel backup snapshots — don't blink"],
   ['whisper scan [PATH]', 'Whisper Men secret scanner — reports type only, never values'],
-  ['tardis [--quiet] | back', 'Materialize the Cyberman setup: status board + Angel time travel'],
-  ['cyberman [status|open|upgrade]', 'Cyberman device control: board, open, upgrade'],
 ] as const;
 
 /** Print the full command catalog and common invocation rules. */
@@ -191,18 +278,18 @@ function usage(): void {
     [
       'PROJECT & GIT',
       [
-        'status',
-        'snapshot',
+        'git status',
+        'project snapshot',
         'doctor',
-        'test',
-        'preflight',
-        'release-check',
-        'sync',
-        'verify',
+        'project test',
+        'project preflight',
+        'git release-check',
+        'git sync',
+        'project verify',
         'deploy',
-        'git-check',
-        'git-recovery',
-        'config-check',
+        'git check',
+        'git recovery',
+        'project config-check',
         'vault-integrity',
       ],
     ],
@@ -234,6 +321,8 @@ function usage(): void {
         'mac-backup',
         'mac-startup',
         'pi-health',
+        'tardis',
+        'cyberman',
       ],
     ],
     [
@@ -241,8 +330,10 @@ function usage(): void {
       [
         'backup',
         'backup-verify',
+        'angel',
         'cleanup-preview',
         'cleanup-safe',
+        'dalek',
         'recovery-plan',
         'data-backup',
         'data-verify',
@@ -254,16 +345,12 @@ function usage(): void {
       [
         'node-audit',
         'playwright',
-        'report-json',
-        'self-test',
-        'integration-test',
-        'hardening-test',
+        'project report',
+        'test self',
+        'test integration',
+        'test hardening',
         'integration-audit',
-        'dalek',
-        'angel',
         'whisper',
-        'tardis',
-        'cyberman',
       ],
     ],
   ];
@@ -273,6 +360,7 @@ function usage(): void {
     'Usage: dw COMMAND [ARGUMENTS]',
     '       dw help [COMMAND]',
     '       dw COMMAND --help',
+    '       dw git|project|test --help   (command families)',
     '',
     'Project path resolution: explicit PATH, then CV_PROJECT_DIR, then current directory.',
     'Use -h or --help for command-specific usage.',
@@ -281,7 +369,7 @@ function usage(): void {
   for (const [heading, names] of groups) {
     lines.push(heading);
     for (const name of names) {
-      const row = helpRows.find(([syntax]) => syntax.split(/[ [\]]/)[0] === name);
+      const row = helpRows.find(([syntax]) => syntax === name || syntax.startsWith(name + ' '));
       if (row) lines.push(`  ${row[0].padEnd(34)} ${row[1]}`);
     }
     lines.push('');
@@ -290,14 +378,14 @@ function usage(): void {
     'IMPORTANT SAFETY NOTES',
     '  AWS inspection commands are read-only; aws-dynamodb-backup creates a billable backup after confirmation.',
     '  deploy delegates to the guarded container workflow; it does not blindly deploy the current feature branch.',
-    '  sync rebases and pushes. Review the target repository before running it.',
+    '  git sync rebases and pushes. Review the target repository before running it.',
     '  The original Bash cv-bash remains installed and unchanged. Doctor Who edition — formerly cv.',
-    '  Roster aliases: daleks, angels, whisperman, whispermen, cybermen.',
+    '  Old one-word names still work as permanent aliases — run dw help aliases for the full table.',
     '',
     'Examples:',
-    '  dw status ~/Documents/Code/collectors-vault',
-    '  dw help verify',
-    '  dw verify --help',
+    '  dw git status ~/Documents/Code/collectors-vault',
+    '  dw help git status',
+    '  dw project verify --help',
     '  dw integration-audit --require-docker',
     '',
   );
@@ -305,38 +393,50 @@ function usage(): void {
 }
 
 const detailedHelp: Readonly<Record<string, readonly string[]>> = {
-  status: [
-    'Usage: dw status [PROJECT_PATH]',
+  'git status': [
+    'Usage: dw git status [PROJECT_PATH]',
     'Shows the selected repository branch, HEAD commit, working-tree changes, recent commits, Node/npm versions, and package scripts.',
     'PROJECT_PATH defaults to CV_PROJECT_DIR, then the current directory.',
-    'Example: dw status ~/Documents/Code/collectors-vault',
+    'Example: dw git status ~/Documents/Code/collectors-vault',
+    'Alias: dw status (permanent).',
   ],
-  snapshot: [
-    'Usage: dw snapshot [PROJECT_PATH]',
+  'project snapshot': [
+    'Usage: dw project snapshot [PROJECT_PATH]',
     'Writes a timestamped local diagnostic snapshot with repository, runtime, package-script, and disk information.',
     'Review the generated report before sharing it because it contains local environment details.',
+    'Alias: dw snapshot (permanent).',
   ],
   doctor: [
-    'Usage: dw doctor [PROJECT_PATH]',
-    'Checks the local development environment and project prerequisites, including Node, npm, Git, Docker/Colima, AWS CLI, SAM, Python, Playwright, and toolkit container availability.',
-    'This is diagnostic; it does not install missing tools or modify cloud resources.',
+    'Usage: dw doctor [PROJECT_PATH] [--quiet] [--no-animation]',
+    'The Doctor is the boss command — everything goes through him. With a PROJECT_PATH, checks the local development environment and project prerequisites, including Node, npm, Git, Docker/Colima, AWS CLI, SAM, Python, Playwright, and toolkit container availability, exactly as before.',
+    'With no path, runs that same prerequisite check for the default project (CV_PROJECT_DIR, then the current directory), then conducts the whole roster as one checkup: Cyberman systems answering, Dalek reclaimable junk, latest Weeping Angel snapshot and its age, and a Whisper sweep of the current directory when it is a git repo (finding count only, values never shown). Ends with the Doctor verdict: healthy means every system answering, a snapshot no older than a week, and no whispered secrets. Dalek junk is reported but never makes the verdict unhealthy.',
+    'Read-only and diagnostic; it does not install missing tools, delete junk, take snapshots, or modify cloud resources. Exit code is always 0, like the legacy doctor — the verdict line carries the health signal. No portrait: the Doctor is the boss, not an enemy.',
   ],
-  test: [
-    'Usage: dw test [PROJECT_PATH]',
+  'project test': [
+    'Usage: dw project test [PROJECT_PATH]',
     'Runs the project validation sequence configured by the toolkit. It may install locked dependencies if the project dependency directory is missing.',
+    'Alias: dw test [PROJECT_PATH] (permanent). Note dw test self|integration|hardening are the test family; dw test --help shows that family.',
   ],
-  preflight: [
-    'Usage: dw preflight [PROJECT_PATH]',
+  'project preflight': [
+    'Usage: dw project preflight [PROJECT_PATH]',
     'Checks repository cleanliness, required project files and scripts, Node version pinning, and Git whitespace before release work.',
+    'Alias: dw preflight (permanent).',
   ],
-  'release-check': [
-    'Usage: dw release-check [PROJECT_PATH]',
+  'git release-check': [
+    'Usage: dw git release-check [PROJECT_PATH]',
     'Fetches origin refs and reviews the current branch against origin/main. It does not merge, push, tag, or deploy.',
+    'Alias: dw release-check (permanent).',
   ],
-  sync: [
-    'Usage: dw sync [PROJECT_PATH]',
+  'git sync': [
+    'Usage: dw git sync [PROJECT_PATH]',
     'Fetches origin, rebases the current branch onto origin/main, runs cc-update, and pushes. Requires a clean working tree and a valid origin remote.',
-    'WARNING: This changes Git history and pushes to the remote. Inspect status and release-check first.',
+    'WARNING: This changes Git history and pushes to the remote. Inspect dw git status and dw git release-check first.',
+    'Alias: dw sync (permanent).',
+  ],
+  'project verify': [
+    'Usage: dw project verify [PROJECT_PATH] [OPTIONS]',
+    'Runs the pinned Linux verification workflow using the configured Colima/Docker environment. PROJECT_PATH or --repo PATH / -C PATH selects the repository; --browser, --skip-check, --skip-build, --skip-e2e, --staging-smoke, and --set-project are documented by dw project verify --help, which the command itself prints.',
+    'Alias: dw verify (permanent).',
   ],
   deploy: [
     'Usage: dw deploy [cv-deploy options]',
@@ -344,17 +444,20 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Examples: dw deploy --help | dw deploy --resume CHANGE_SET_NAME',
     'This command can initiate a cloud deployment only through the guarded container workflow.',
   ],
-  'git-check': [
-    'Usage: dw git-check [PROJECT_PATH]',
+  'git check': [
+    'Usage: dw git check [PROJECT_PATH]',
     'Reports branch and working-tree state, tracked diff summaries, whitespace errors, and untracked non-ignored files. Read-only.',
+    'Alias: dw git-check (permanent).',
   ],
-  'git-recovery': [
-    'Usage: dw git-recovery [PROJECT_PATH]',
+  'git recovery': [
+    'Usage: dw git recovery [PROJECT_PATH]',
     'Inspects local branches, stashes, reflog entries, and unreachable commits to help recover Git work. Does not reset, prune, or update refs.',
+    'Alias: dw git-recovery (permanent).',
   ],
-  'config-check': [
-    'Usage: dw config-check [PROJECT_PATH]',
+  'project config-check': [
+    'Usage: dw project config-check [PROJECT_PATH]',
     'Parses JSON configuration files while excluding dependency and build-output directories. Does not rewrite files.',
+    'Alias: dw config-check (permanent).',
   ],
   'vault-integrity': [
     'Usage: dw vault-integrity [PROJECT_PATH]',
@@ -512,20 +615,23 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Inspects Python and Playwright availability and reports project E2E runner usage when present.',
     'Diagnostic only; does not install browsers, packages, or system dependencies.',
   ],
-  'report-json': [
-    'Usage: dw report-json [PROJECT_PATH]',
+  'project report': [
+    'Usage: dw project report [PROJECT_PATH]',
     'Writes a private JSON diagnostic report with selected local environment, runtime, Git, and project metadata.',
     'Review the report before sharing. It is not a database backup and does not include secret values.',
+    'Alias: dw report-json (permanent).',
   ],
-  'self-test': [
-    'Usage: dw self-test',
+  'test self': [
+    'Usage: dw test self',
     'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 53 command help routes without requiring source or test files.',
-    'The separate integration-test and hardening-test commands require a source checkout; packaged installs exclude test files.',
+    'The separate test integration and test hardening commands require a source checkout; packaged installs exclude test files.',
+    'Alias: dw self-test (permanent).',
   ],
-  'integration-test': [
-    'Usage: dw integration-test',
+  'test integration': [
+    'Usage: dw test integration',
     'Runs the focused mocked command integration test file through Vitest.',
     'Requires a DW Toolbox source checkout; packaged installs exclude test files and return a clear source-checkout-required message. No live service or cloud integration is invoked.',
+    'Alias: dw integration-test (permanent).',
   ],
   whisper: [
     'Usage: dw whisper scan [PATH]',
@@ -566,16 +672,60 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Safety: never touches ~/Documents/Code, ~/Documents/Archive, or the photo library. Duplicates keep the newest copy and Downloads younger than 7 days are skipped.',
     'Alias: dw daleks.',
   ],
-  'hardening-test': [
-    'Usage: dw hardening-test',
+  'test hardening': [
+    'Usage: dw test hardening',
     'Runs the focused archive, URL, credential-redaction, and other hardening test file through Vitest.',
     'Requires a DW Toolbox source checkout; packaged installs exclude test files and return a clear source-checkout-required message. No live service or cloud integration is invoked.',
+    'Alias: dw hardening-test (permanent).',
   ],
 };
 
+/** Print one command family's member catalog. */
+function printFamilyHelp(head: string): void {
+  const lines = [`Usage: dw ${head} COMMAND [ARGUMENTS]`, '', `${head} commands:`];
+  for (const member of families[head]!) {
+    const name = `${head} ${member}`;
+    const row = helpRows.find(([syntax]) => syntax === name || syntax.startsWith(name + ' '));
+    if (row) lines.push(`  dw ${row[0].padEnd(30)} ${row[1]}`);
+  }
+  lines.push('');
+  if (head === 'test') {
+    lines.push(
+      'Note: dw test [PATH] is the permanent alias for dw project test [PATH]',
+      '(run the project checks); dw test --help shows this family instead.',
+      'For project test help: dw project test --help.',
+    );
+  } else {
+    lines.push('Old one-word names still work as permanent aliases — see dw help aliases.');
+  }
+  lines.push('');
+  process.stdout.write(lines.join('\n'));
+}
+
+/** Print the old-name -> canonical-name alias table (`dw help aliases`). */
+function printAliases(): void {
+  const lines = [
+    'DW TOOLBOX — COMMAND ALIASES',
+    '',
+    'Old names are permanent aliases: they route identically to the canonical',
+    'two-word names, with no deprecation warning, and do not add to the',
+    '53 canonical leaf commands.',
+    '',
+  ];
+  for (const [oldName, canonical] of Object.entries(legacyAliases)) {
+    lines.push(`  dw ${oldName.padEnd(20)} -> dw ${canonical}`);
+  }
+  lines.push('', 'Roster aliases:', '');
+  for (const [oldName, canonical] of Object.entries(commandAliases)) {
+    lines.push(`  dw ${oldName.padEnd(20)} -> dw ${canonical}`);
+  }
+  lines.push('');
+  process.stdout.write(lines.join('\n'));
+}
+
 /** Print a useful command reference with actual options and safety boundaries. */
 function printCommandHelp(name: string): boolean {
-  const row = helpRows.find(([syntax]) => syntax.split(/[ [\]]/)[0] === name);
+  const row = helpRows.find(([syntax]) => syntax === name || syntax.startsWith(name + ' '));
   if (!row) return false;
   const details = detailedHelp[name];
   if (!details) throw new Error('Missing detailed help for registered command: ' + name);
@@ -585,18 +735,47 @@ function printCommandHelp(name: string): boolean {
 
 /** Resolve the requested command, preserve command-owned help parsing, and normalize failures. */
 async function dispatch(): Promise<number> {
+  if (familyError) {
+    process.stderr.write(familyError);
+    return 2;
+  }
+  if (familyHelp) {
+    printFamilyHelp(familyHelp);
+    return 0;
+  }
   if (!command || ['--help', '-h'].includes(command)) {
     usage();
     return 0;
   }
 
   if (command === 'help') {
-    const topic = args[0] ? resolveCommandAlias(args[0]) : args[0];
-    if (!topic) {
+    if (!args[0]) {
       usage();
       return 0;
     }
-    if (topic === 'verify') return verifyCommand(['--help']);
+    if (args[0] === 'aliases') {
+      printAliases();
+      return 0;
+    }
+    let topic: string;
+    const headMembers = families[args[0]];
+    if (headMembers) {
+      if (!args[1]) {
+        printFamilyHelp(args[0]);
+        return 0;
+      }
+      if (!headMembers.includes(args[1])) {
+        process.stderr.write(
+          `Unknown help topic: dw ${args[0]} ${args[1]}\n` +
+            `Members: ${headMembers.map((name) => `dw ${args[0]} ${name}`).join(', ')}\n`,
+        );
+        return 2;
+      }
+      topic = `${args[0]} ${args[1]}`;
+    } else {
+      topic = legacyAliases[args[0]] ?? resolveCommandAlias(args[0]);
+    }
+    if (topic === 'project verify') return verifyCommand(['--help']);
     if (topic === 'integration-audit') return integrationAuditCommand(['--help']);
     if (topic === 'dalek') return dalekCommand(['--help']);
     if (topic === 'angel') return angelCommand(['--help']);
@@ -614,14 +793,14 @@ async function dispatch(): Promise<number> {
     return 2;
   }
 
-  if (command === 'sync') {
+  if (command === 'git sync') {
     if (args.includes('--help') || args.includes('-h')) {
       process.stdout.write(
         [
-          'Usage: dw sync [PROJECT_PATH]',
+          'Usage: dw git sync [PROJECT_PATH]',
           'Requires a clean worktree, a checked-out branch, and an origin remote.',
           'Fetches origin, rebases the current branch onto origin/main, runs cc-update, then pushes the current branch.',
-          'This changes local Git history and pushes to the remote. Inspect status and release-check first; resolve any rebase conflicts manually.',
+          'This changes local Git history and pushes to the remote. Inspect dw git status and dw git release-check first; resolve any rebase conflicts manually.',
           '',
         ].join('\n'),
       );
@@ -653,7 +832,7 @@ async function dispatch(): Promise<number> {
   }
 
   const ownsHelp = [
-    'verify',
+    'project verify',
     'deploy',
     'novnc',
     'mcp',
