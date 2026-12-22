@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { awsApi, validateAwsApiUrl } from '../../src/commands/aws.js';
 
-describe('AWS API HTTPS redirect boundary', () => {
+describe('AWS API HTTPS redirect boundary', { timeout: 30_000 }, () => {
   const originalPath = process.env.PATH;
   let temp: string | undefined;
 

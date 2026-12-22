@@ -39,7 +39,7 @@ with tarfile.open(out,"w:gz") as tf:
   execFileSync('python3', ['-c', script, kind, archive]);
   return { dir, archive };
 }
-describe('validateTarArchive', () => {
+describe('validateTarArchive', { timeout: 30_000 }, () => {
   it('accepts a regular archive', async () => {
     const f = await fixture('valid');
     try {

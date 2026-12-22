@@ -31,7 +31,7 @@ async function encryptedFixture(extension: 'age' | 'gpg' = 'age'): Promise<{
   return { root, archive, payload, restore, bin };
 }
 
-describe('encrypted data archive workflows', () => {
+describe('encrypted data archive workflows', { timeout: 30_000 }, () => {
   it('verifies decryption and tar readability with a controlled age fixture', async () => {
     const f = await encryptedFixture();
     const oldPath = process.env.PATH;

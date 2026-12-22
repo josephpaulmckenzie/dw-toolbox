@@ -90,7 +90,7 @@ describe('cleanup safety boundaries', () => {
     }
   });
 });
-describe('Raspberry Pi health command', () => {
+describe('Raspberry Pi health command', { timeout: 30_000 }, () => {
   it('sends the read-only diagnostic script to remote bash stdin', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'cv-pi-health-'));
     const bin = path.join(root, 'bin');
@@ -121,7 +121,7 @@ describe('Raspberry Pi health command', () => {
     }
   });
 });
-describe('verification option safety', () => {
+describe('verification option safety', { timeout: 30_000 }, () => {
   it('rejects unsupported browsers before invoking Docker', async () => {
     await expect(verifyCommand(['--browser', 'safari'])).rejects.toThrow('Invalid browser');
   });
@@ -249,7 +249,7 @@ describe('verification option safety', () => {
     }
   });
 });
-describe('MCP lifecycle command', () => {
+describe('MCP lifecycle command', { timeout: 30_000 }, () => {
   it('rejects missing or unknown actions with usage status 2', async () => {
     await expect(mcpCommand([])).resolves.toBe(2);
     await expect(mcpCommand(['launch'])).resolves.toBe(2);

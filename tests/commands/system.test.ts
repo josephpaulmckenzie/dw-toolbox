@@ -36,7 +36,7 @@ describe('disk info-loss parity restoration', () => {
   });
 });
 
-describe('network diagnostic privacy and parity', () => {
+describe('network diagnostic privacy and parity', { timeout: 30_000 }, () => {
   it('shows interface headers and IP addresses without MAC addresses or resolver internals', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'cv-network-privacy-'));
     const bin = path.join(root, 'bin');

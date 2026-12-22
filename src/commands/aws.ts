@@ -70,7 +70,7 @@ export async function awsAudit(region = regionDefault()): Promise<number> {
 }
 /** Describe one CloudFormation stack and recent events without executing a change set. */
 export async function awsStack(name: string, region = regionDefault()): Promise<number> {
-  if (!name) throw new Error('Usage: dw aws-stack STACK_NAME [REGION]');
+  if (!name) throw new Error('Usage: dw aws stack STACK_NAME [REGION]');
   let c = await aws([
     'cloudformation',
     'describe-stacks',
@@ -102,7 +102,7 @@ export async function awsStack(name: string, region = regionDefault()): Promise<
 }
 /** Inspect Lambda configuration and best-effort log-stream metadata without reading log contents. */
 export async function awsLambda(name: string, region = regionDefault()): Promise<number> {
-  if (!name) throw new Error('Usage: dw aws-lambda FUNCTION_NAME [REGION]');
+  if (!name) throw new Error('Usage: dw aws lambda FUNCTION_NAME [REGION]');
   const c = await aws([
     'lambda',
     'get-function-configuration',
@@ -159,7 +159,7 @@ export function validateAwsApiUrl(value: string): URL {
 /** Validate a Cost Explorer lookback window as an integer from 1 through 90 days. */
 export function validateCostDays(daysText: string): number {
   if (!/^\d+$/.test(daysText) || Number(daysText) < 1 || Number(daysText) > 90)
-    throw new Error('Usage: dw aws-cost [DAYS: 1..90]');
+    throw new Error('Usage: dw aws cost [DAYS: 1..90]');
   return Number(daysText);
 }
 /** Make a bounded HTTPS request and restrict redirects to HTTPS destinations. */
@@ -249,7 +249,7 @@ export async function awsCost(daysText = '30'): Promise<number> {
 }
 /** Describe a CloudFormation change set without executing or approving it. */
 export async function awsChangeSet(name: string, region = regionDefault()): Promise<number> {
-  if (!name) throw new Error('Usage: dw aws-changeset CHANGE_SET_NAME [REGION]');
+  if (!name) throw new Error('Usage: dw aws changeset CHANGE_SET_NAME [REGION]');
   process.stdout.write('Inspecting change set only. This command will NOT execute it.\n');
   return aws([
     'cloudformation',
@@ -266,7 +266,7 @@ export async function awsChangeSet(name: string, region = regionDefault()): Prom
 }
 /** Creates an on-demand table backup only after exact interactive confirmation. */
 export async function awsDynamoBackup(table: string, region = regionDefault()): Promise<number> {
-  if (!table) throw new Error('Usage: dw aws-dynamodb-backup TABLE_NAME [REGION]');
+  if (!table) throw new Error('Usage: dw aws dynamodb-backup TABLE_NAME [REGION]');
   const account = await commandOutput('aws', [
     'sts',
     'get-caller-identity',

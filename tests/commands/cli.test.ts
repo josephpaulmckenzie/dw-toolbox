@@ -18,17 +18,17 @@ const commands = [
   'git sync',
   'project verify',
   'deploy',
-  'aws-whoami',
-  'aws-audit',
-  'aws-stack',
-  'aws-lambda',
-  'aws-api',
-  'aws-iam',
-  'aws-cost',
-  'aws-backup-inventory',
-  'aws-changeset',
-  'aws-recovery-inventory',
-  'aws-dynamodb-backup',
+  'aws whoami',
+  'aws audit',
+  'aws stack',
+  'aws lambda',
+  'aws api',
+  'aws iam',
+  'aws cost',
+  'aws backup-inventory',
+  'aws changeset',
+  'aws recovery-inventory',
+  'aws dynamodb-backup',
   'mac disk',
   'mac large-files',
   'mac network',
@@ -95,6 +95,17 @@ const aliases: Readonly<Record<string, string>> = {
   'mac-backup': 'mac backup',
   'mac-startup': 'mac startup',
   'node-audit': 'node audit',
+  'aws-whoami': 'aws whoami',
+  'aws-audit': 'aws audit',
+  'aws-stack': 'aws stack',
+  'aws-lambda': 'aws lambda',
+  'aws-api': 'aws api',
+  'aws-iam': 'aws iam',
+  'aws-cost': 'aws cost',
+  'aws-backup-inventory': 'aws backup-inventory',
+  'aws-changeset': 'aws changeset',
+  'aws-recovery-inventory': 'aws recovery-inventory',
+  'aws-dynamodb-backup': 'aws dynamodb-backup',
 };
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -611,5 +622,75 @@ describe('Phase 2 namespace dispatch', () => {
     expect(mainHelp.stdout).not.toContain('  cleanup-safe');
     expect(mainHelp.stdout).not.toContain('  data-backup');
     expect(mainHelp.stdout).not.toContain('  node-audit');
+  }, 60_000);
+});
+
+describe('Phase 3 namespace dispatch', () => {
+  const members = [
+    'whoami',
+    'audit',
+    'stack',
+    'lambda',
+    'api',
+    'iam',
+    'cost',
+    'backup-inventory',
+    'changeset',
+    'recovery-inventory',
+    'dynamodb-backup',
+  ];
+
+  it('prints aws family help alone and with --help, listing every member', async () => {
+    const [help, alone] = await Promise.all([runCli(['aws', '--help']), runCli(['aws'])]);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain('Usage: dw aws COMMAND');
+    expect(alone.code).toBe(0);
+    expect(alone.stdout).toBe(help.stdout);
+    for (const member of members) {
+      expect(help.stdout).toContain(`dw aws ${member}`);
+    }
+    expect(help.stdout).toContain('dw help aliases');
+  }, 60_000);
+
+  it('rejects unknown aws family members with exit 2 listing the members', async () => {
+    const result = await runCli(['aws', 'bogus']);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain('Unknown dw aws command: bogus');
+    expect(result.stderr).toContain('Members:');
+    expect(result.stderr).toContain('dw aws whoami');
+    expect(result.stderr).toContain('dw aws dynamodb-backup');
+    const badTopic = await runCli(['help', 'aws', 'bogus']);
+    expect(badTopic.code).toBe(2);
+    expect(badTopic.stderr).toContain('Members:');
+  }, 60_000);
+
+  it('supports aws two-word help topics, alias topics, and alias table rows', async () => {
+    const twoWord = await runCli(['help', 'aws', 'whoami']);
+    expect(twoWord.code).toBe(0);
+    expect(twoWord.stdout).toContain('Usage: dw aws whoami');
+    expect(twoWord.stdout).toContain('Alias: dw aws-whoami (permanent)');
+
+    const aliasTopic = await runCli(['help', 'aws-whoami']);
+    expect(aliasTopic.stdout).toBe(twoWord.stdout);
+
+    const familyTopic = await runCli(['help', 'aws']);
+    expect(familyTopic.code).toBe(0);
+    expect(familyTopic.stdout).toContain('Usage: dw aws COMMAND');
+
+    const aliasesHelp = await runCli(['help', 'aliases']);
+    expect(aliasesHelp.code).toBe(0);
+    expect(Object.keys(aliases)).toHaveLength(39);
+    for (const member of members) {
+      expect(aliasesHelp.stdout).toContain(`dw aws-${member}`);
+      expect(aliasesHelp.stdout).toContain(`-> dw aws ${member}`);
+    }
+
+    const mainHelp = await runCli(['--help']);
+    expect(mainHelp.code).toBe(0);
+    expect(mainHelp.stdout).toContain('aws whoami');
+    expect(mainHelp.stdout).toContain('aws dynamodb-backup TABLE [REGION]');
+    expect(mainHelp.stdout).toContain('aws dynamodb-backup creates a billable backup');
+    expect(mainHelp.stdout).not.toContain('  aws-whoami');
+    expect(mainHelp.stdout).not.toContain('  aws-dynamodb-backup');
   }, 60_000);
 });

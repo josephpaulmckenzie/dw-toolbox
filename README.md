@@ -117,7 +117,10 @@ config-check, report), and `dw test …` (self, integration, hardening).
 Phase 2 namespaces (2026-12-22) add `dw backup …` (source, verify,
 recovery-plan), `dw data …` (backup, verify, restore-drill),
 `dw cleanup …` (preview, safe), `dw mac …` (disk, large-files,
-network, backup, startup), and `dw node audit`; each family's
+network, backup, startup), and `dw node audit`. Phase 3 namespaces
+(2026-12-22) add `dw aws …` (whoami, audit, stack, lambda, api, iam,
+cost, backup-inventory, changeset, recovery-inventory,
+dynamodb-backup), finishing the grammar; each family's
 `--help` lists its members. The old one-word names (`dw status`,
 `dw sync`, `dw test`, `dw self-test`, `dw disk`, `dw cleanup-safe`,
 …) are permanent aliases that route identically with no deprecation
@@ -162,17 +165,17 @@ The git sync command refuses a missing repository, detached HEAD, dirty worktree
 
 | Command                                 | Purpose                                                        |
 | --------------------------------------- | -------------------------------------------------------------- |
-| aws-whoami                              | Active AWS identity and CLI configuration                      |
-| aws-audit [REGION]                      | Read-only identity, stack, Lambda, and S3 inventory            |
-| aws-stack STACK_NAME [REGION]           | CloudFormation stack and recent events                         |
-| aws-lambda FUNCTION_NAME [REGION]       | Lambda configuration and recent log-stream metadata            |
-| aws-api HTTPS_URL                       | Bounded HTTPS endpoint request                                 |
-| aws-iam                                 | Account summary, role metadata, and local policy metadata      |
-| aws-cost [DAYS]                         | Cost Explorer for 1–90 days; default 30                        |
-| aws-changeset CHANGE_SET_NAME [REGION]  | Describe a change set; never executes it                       |
-| aws-backup-inventory [REGION]           | AWS backup inventory                                           |
-| aws-recovery-inventory [REGION]         | Recovery-related AWS inventory                                 |
-| aws-dynamodb-backup TABLE_NAME [REGION] | On-demand DynamoDB backup after exact interactive confirmation |
+| aws whoami                              | Active AWS identity and CLI configuration                      |
+| aws audit [REGION]                      | Read-only identity, stack, Lambda, and S3 inventory            |
+| aws stack STACK_NAME [REGION]           | CloudFormation stack and recent events                         |
+| aws lambda FUNCTION_NAME [REGION]       | Lambda configuration and recent log-stream metadata            |
+| aws api HTTPS_URL                       | Bounded HTTPS endpoint request                                 |
+| aws iam                                 | Account summary, role metadata, and local policy metadata      |
+| aws cost [DAYS]                         | Cost Explorer for 1–90 days; default 30                        |
+| aws changeset CHANGE_SET_NAME [REGION]  | Describe a change set; never executes it                       |
+| aws backup-inventory [REGION]           | AWS backup inventory                                           |
+| aws recovery-inventory [REGION]         | Recovery-related AWS inventory                                 |
+| aws dynamodb-backup TABLE_NAME [REGION] | On-demand DynamoDB backup after exact interactive confirmation |
 
 AWS commands use the configured AWS CLI identity. The default region is AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Inspection commands are read-only. DynamoDB backup creation is the exception and requires interactive confirmation of the generated backup name.
 
@@ -577,7 +580,7 @@ See [docs/migration-inventory.md](docs/migration-inventory.md) for command-by-co
 
 **Docker or Colima is unavailable:** run dw docker. Start and validate Colima separately before retrying; the audit does not start it for you.
 
-**AWS access is denied:** run dw aws-whoami to inspect the active identity. The toolkit does not change IAM permissions to repair access failures.
+**AWS access is denied:** run dw aws whoami to inspect the active identity. The toolkit does not change IAM permissions to repair access failures.
 
 **Git sync is refused:** run dw git status, dw git check, and dw git recovery. Resolve dirty files or in-progress operations manually; do not discard changes just to make git sync pass.
 
@@ -600,7 +603,8 @@ Subcommand names stayed the same through that rename; the later Phase 1
 namespace rename (2026-12-21) made `git`/`project`/`test` families
 canonical (`dw git status`, `dw project test`, `dw test self`, …), and
 Phase 2 (2026-12-22) added `backup`/`data`/`cleanup`/`mac`/`node`
-families (`dw mac disk`, `dw cleanup safe`, …), while keeping every
+families (`dw mac disk`, `dw cleanup safe`, …), and Phase 3
+(2026-12-22) added the `aws` family (`dw aws whoami`, …), while keeping every
 old one-word name as a permanent alias (`dw help aliases`).
 
 ## Rollback

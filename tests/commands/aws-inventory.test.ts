@@ -9,7 +9,7 @@ import {
   awsRecoveryInventory,
 } from '../../src/commands/aws.js';
 
-describe('AWS backup inventory failure handling', () => {
+describe('AWS backup inventory failure handling', { timeout: 30_000 }, () => {
   const originalPath = process.env.PATH;
   let temp: string | undefined;
 

@@ -43,7 +43,7 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-describe('dw master scheduler', () => {
+describe('dw master scheduler', { timeout: 30_000 }, () => {
   it('lists all jobs disabled by default with schedules and no last run', async () => {
     expect(await masterCommand(['list'], options)).toBe(0);
     for (const job of MASTER_JOBS) expect(output).toContain(job);

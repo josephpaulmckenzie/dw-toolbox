@@ -1,6 +1,6 @@
 # DW Toolbox CLI reference
 
-Complete command syntax, behavior, defaults, and safety boundaries for the TypeScript CLI. Use dw --help for the compact catalog, dw help COMMAND or dw COMMAND --help for command help. Canonical names below include the Phase 1 two-word families (`dw git …`, `dw project …`, `dw test …`) and the Phase 2 families (`dw backup …`, `dw data …`, `dw cleanup …`, `dw mac …`, `dw node audit`); every old one-word name remains a permanent alias — run `dw help aliases` for the table. Each family's `--help` lists its members; note `dw test [PATH]` is the alias for `dw project test [PATH]` and `dw backup [PATH]` is the alias for `dw backup source [PATH]`, while `dw test self|integration|hardening` and `dw backup source|verify|recovery-plan` are the families.
+Complete command syntax, behavior, defaults, and safety boundaries for the TypeScript CLI. Use dw --help for the compact catalog, dw help COMMAND or dw COMMAND --help for command help. Canonical names below include the Phase 1 two-word families (`dw git …`, `dw project …`, `dw test …`) the Phase 2 families (`dw backup …`, `dw data …`, `dw cleanup …`, `dw mac …`, `dw node audit`), and the Phase 3 family (`dw aws …`); every old one-word name remains a permanent alias — run `dw help aliases` for the table. Each family's `--help` lists its members; note `dw test [PATH]` is the alias for `dw project test [PATH]` and `dw backup [PATH]` is the alias for `dw backup source [PATH]`, while `dw test self|integration|hardening` and `dw backup source|verify|recovery-plan` are the families.
 
 The legacy migration comparison and command-by-command verification status are documented in [legacy-parity-audit.md](legacy-parity-audit.md).
 
@@ -10,13 +10,13 @@ The legacy migration comparison and command-by-command verification status are d
 dw COMMAND [ARGUMENTS]
 dw help [COMMAND]
 dw COMMAND --help
-dw git|project|test --help
+dw git|project|test|backup|data|cleanup|mac|node|aws --help
 dw help aliases
 ```
 
 - Project commands resolve paths in this order: explicit path, CV_PROJECT_DIR, then the current working directory.
 - AWS region defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2 for commands that accept a region.
-- AWS inspection commands are read-only. aws-dynamodb-backup creates a billable backup only after exact interactive confirmation. deploy delegates to the guarded deployment container.
+- AWS inspection commands are read-only. aws dynamodb-backup creates a billable backup only after exact interactive confirmation. deploy delegates to the guarded deployment container.
 - git sync rebases and pushes; it changes Git history and remote state.
 - Help output is descriptive, not authorization to perform an operation. No AWS resource is created or modified by help commands.
 
@@ -228,112 +228,134 @@ Usage: dw vault-integrity [PROJECT_PATH]
 Checks expected repository files, candidate data directories and sizes, package scripts, and secret-like tracked filenames. It reports names only, not secret values.
 ```
 
-### aws-whoami
+### aws whoami
 
 ```text
-Usage: dw aws-whoami
+Usage: dw aws whoami
 
 Displays the active AWS profile, configured region, caller identity, and effective credential-provider configuration.
 
 Read-only; does not print access-key or secret-key values.
+
+Alias: dw aws-whoami (permanent).
 ```
 
-### aws-audit
+### aws audit
 
 ```text
-Usage: dw aws-audit [REGION]
+Usage: dw aws audit [REGION]
 
 Lists caller identity, selected CloudFormation stacks, up to 50 Lambda functions, and S3 bucket names.
 
 REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. S3 bucket listing is account-wide. Read-only.
+
+Alias: dw aws-audit (permanent).
 ```
 
-### aws-stack
+### aws stack
 
 ```text
-Usage: dw aws-stack STACK_NAME [REGION]
+Usage: dw aws stack STACK_NAME [REGION]
 
 Describes one CloudFormation stack, including status, reason, outputs, parameters, and up to 25 recent events.
 
 REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Read-only; does not execute change sets.
+
+Alias: dw aws-stack (permanent).
 ```
 
-### aws-lambda
+### aws lambda
 
 ```text
-Usage: dw aws-lambda FUNCTION_NAME [REGION]
+Usage: dw aws lambda FUNCTION_NAME [REGION]
 
 Displays Lambda runtime, handler, role, timeout, memory, state, update status, modification time, and environment variable names only.
 
 Also lists up to five recent CloudWatch log-stream metadata entries when permitted. Log contents and environment values are not retrieved.
+
+Alias: dw aws-lambda (permanent).
 ```
 
-### aws-api
+### aws api
 
 ```text
-Usage: dw aws-api HTTPS_URL
+Usage: dw aws api HTTPS_URL
 
 Makes a bounded HTTPS request (20-second timeout), follows HTTPS-only redirects, and reports HTTP status, elapsed time, and effective URL.
 
 Rejects non-HTTPS URLs and URLs containing embedded credentials.
+
+Alias: dw aws-api (permanent).
 ```
 
-### aws-iam
+### aws iam
 
 ```text
-Usage: dw aws-iam
+Usage: dw aws iam
 
 Inspects caller identity, IAM account summary, up to 100 role names, and up to 100 locally managed policy metadata records.
 
 Does not retrieve policy documents, credentials, access keys, or modify IAM.
+
+Alias: dw aws-iam (permanent).
 ```
 
-### aws-cost
+### aws cost
 
 ```text
-Usage: dw aws-cost [DAYS]
+Usage: dw aws cost [DAYS]
 
 Queries AWS Cost Explorer for monthly unblended service costs over the preceding lookback window.
 
 DAYS defaults to 30 and must be an integer from 1 through 90. Cost Explorer data may lag. Read-only billing query.
+
+Alias: dw aws-cost (permanent).
 ```
 
-### aws-backup-inventory
+### aws backup-inventory
 
 ```text
-Usage: dw aws-backup-inventory [REGION]
+Usage: dw aws backup-inventory [REGION]
 
 Inspects S3 bucket versioning and lifecycle metadata, then checks DynamoDB point-in-time recovery status for tables in the selected region.
 
 REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Does not change backup settings.
+
+Alias: dw aws-backup-inventory (permanent).
 ```
 
-### aws-changeset
+### aws changeset
 
 ```text
-Usage: dw aws-changeset CHANGE_SET_NAME [REGION]
+Usage: dw aws changeset CHANGE_SET_NAME [REGION]
 
 Describes a CloudFormation change set and reports proposed actions, resource types, replacement indicators, and execution status.
 
 REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Never executes or approves the change set.
+
+Alias: dw aws-changeset (permanent).
 ```
 
-### aws-recovery-inventory
+### aws recovery-inventory
 
 ```text
-Usage: dw aws-recovery-inventory [REGION]
+Usage: dw aws recovery-inventory [REGION]
 
 Inspects DynamoDB point-in-time recovery windows, AWS Backup vault recovery points, and S3 bucket versioning.
 
 REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Read-only inventory.
+
+Alias: dw aws-recovery-inventory (permanent).
 ```
 
-### aws-dynamodb-backup
+### aws dynamodb-backup
 
 ```text
-Usage: dw aws-dynamodb-backup TABLE_NAME [REGION]
+Usage: dw aws dynamodb-backup TABLE_NAME [REGION]
 
 Creates an on-demand DynamoDB backup after interactive confirmation. Verify the AWS account, region, table, and potential backup cost before approving.
+
+Alias: dw aws-dynamodb-backup (permanent).
 ```
 
 ### mac disk

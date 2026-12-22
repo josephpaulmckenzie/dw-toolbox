@@ -274,7 +274,7 @@ async function awsFindings(options: SonicOptions): Promise<SonicFinding[]> {
       severity: 'medium',
       title: 'AWS identity not valid',
       evidence: 'aws sts get-caller-identity failed (bounded 5s probe).',
-      fixLabel: 'no automatic fix — sonic never changes cloud credentials (dw aws-whoami)',
+      fixLabel: 'no automatic fix — sonic never changes cloud credentials (dw aws whoami)',
     },
   ];
 }

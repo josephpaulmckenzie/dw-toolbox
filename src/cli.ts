@@ -65,7 +65,7 @@ import {
 } from './commands/aws.js';
 
 /**
- * Phase 1 + Phase 2 namespaces: canonical two-word families. Members are
+ * Phase 1 + Phase 2 + Phase 3 namespaces: canonical two-word families. Members are
  * the second token; `dw git status` is the canonical spelling of the old
  * `dw status`, and `dw mac disk` of the old `dw disk`.
  */
@@ -78,6 +78,19 @@ const families: Readonly<Record<string, readonly string[]>> = {
   cleanup: ['preview', 'safe'],
   mac: ['disk', 'large-files', 'network', 'backup', 'startup'],
   node: ['audit'],
+  aws: [
+    'whoami',
+    'audit',
+    'stack',
+    'lambda',
+    'api',
+    'iam',
+    'cost',
+    'backup-inventory',
+    'changeset',
+    'recovery-inventory',
+    'dynamodb-backup',
+  ],
 };
 
 /**
@@ -114,6 +127,17 @@ const legacyAliases: Readonly<Record<string, string>> = {
   'mac-backup': 'mac backup',
   'mac-startup': 'mac startup',
   'node-audit': 'node audit',
+  'aws-whoami': 'aws whoami',
+  'aws-audit': 'aws audit',
+  'aws-stack': 'aws stack',
+  'aws-lambda': 'aws lambda',
+  'aws-api': 'aws api',
+  'aws-iam': 'aws iam',
+  'aws-cost': 'aws cost',
+  'aws-backup-inventory': 'aws backup-inventory',
+  'aws-changeset': 'aws changeset',
+  'aws-recovery-inventory': 'aws recovery-inventory',
+  'aws-dynamodb-backup': 'aws dynamodb-backup',
 };
 
 interface Invocation {
@@ -137,8 +161,8 @@ interface Invocation {
  * `backup source`: `source`, `verify`, or `recovery-plan` select the
  * backup family, `--help`/`-h` prints family help, and anything else
  * (a path or nothing) is the `backup source` alias exactly as before.
- * The `data`, `cleanup`, `mac`, and `node` heads have no legacy bare
- * form, so alone they print family help like `git`/`project`.
+ * The `data`, `cleanup`, `mac`, `node`, and `aws` heads have no legacy
+ * bare form, so alone they print family help like `git`/`project`.
  */
 function resolveInvocation(argv: string[]): Invocation {
   const [rawCommand, ...rest] = argv;
@@ -224,17 +248,17 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   docker: () => dockerInfo(),
   'pi-health': () => piHealth(args[0] ?? ''),
 
-  'aws-whoami': () => awsWhoami(),
-  'aws-audit': () => awsAudit(args[0]),
-  'aws-stack': () => awsStack(args[0] ?? '', args[1]),
-  'aws-lambda': () => awsLambda(args[0] ?? '', args[1]),
-  'aws-api': () => awsApi(args[0] ?? ''),
-  'aws-iam': () => awsIam(),
-  'aws-cost': () => awsCost(args[0]),
-  'aws-changeset': () => awsChangeSet(args[0] ?? '', args[1]),
-  'aws-dynamodb-backup': () => awsDynamoBackup(args[0] ?? '', args[1]),
-  'aws-backup-inventory': () => awsBackupInventory(args[0]),
-  'aws-recovery-inventory': () => awsRecoveryInventory(args[0]),
+  'aws whoami': () => awsWhoami(),
+  'aws audit': () => awsAudit(args[0]),
+  'aws stack': () => awsStack(args[0] ?? '', args[1]),
+  'aws lambda': () => awsLambda(args[0] ?? '', args[1]),
+  'aws api': () => awsApi(args[0] ?? ''),
+  'aws iam': () => awsIam(),
+  'aws cost': () => awsCost(args[0]),
+  'aws changeset': () => awsChangeSet(args[0] ?? '', args[1]),
+  'aws dynamodb-backup': () => awsDynamoBackup(args[0] ?? '', args[1]),
+  'aws backup-inventory': () => awsBackupInventory(args[0]),
+  'aws recovery-inventory': () => awsRecoveryInventory(args[0]),
 
   'backup source': () => sourceBackup(projectArgument()),
   'data backup': () => dataBackup(args[0] ?? '', args.slice(1)),
@@ -275,17 +299,17 @@ const helpRows = [
   ['git recovery [PATH]', 'Inspect reflog, stashes, and unreachable commits'],
   ['project config-check [PATH]', 'Validate JSON configuration files'],
   ['vault-integrity [PATH]', 'Inspect project layout and data paths'],
-  ['aws-whoami', 'Show active local AWS identity'],
-  ['aws-audit [REGION]', 'Read-only CloudFormation, Lambda, and S3 inventory'],
-  ['aws-stack STACK [REGION]', 'Inspect CloudFormation stack and events'],
-  ['aws-lambda FUNCTION [REGION]', 'Inspect Lambda configuration and log metadata'],
-  ['aws-api HTTPS_URL', 'Check an HTTPS endpoint'],
-  ['aws-iam', 'Inspect IAM account and role metadata'],
-  ['aws-cost [DAYS]', 'Query Cost Explorer for 1–90 days'],
-  ['aws-backup-inventory [REGION]', 'Inspect S3 and DynamoDB backup settings'],
-  ['aws-changeset NAME [REGION]', 'Inspect change set; never execute it'],
-  ['aws-recovery-inventory [REGION]', 'Inspect recovery capabilities'],
-  ['aws-dynamodb-backup TABLE [REGION]', 'Create a backup after interactive confirmation'],
+  ['aws whoami', 'Show active local AWS identity'],
+  ['aws audit [REGION]', 'Read-only CloudFormation, Lambda, and S3 inventory'],
+  ['aws stack STACK [REGION]', 'Inspect CloudFormation stack and events'],
+  ['aws lambda FUNCTION [REGION]', 'Inspect Lambda configuration and log metadata'],
+  ['aws api HTTPS_URL', 'Check an HTTPS endpoint'],
+  ['aws iam', 'Inspect IAM account and role metadata'],
+  ['aws cost [DAYS]', 'Query Cost Explorer for 1–90 days'],
+  ['aws backup-inventory [REGION]', 'Inspect S3 and DynamoDB backup settings'],
+  ['aws changeset NAME [REGION]', 'Inspect change set; never execute it'],
+  ['aws recovery-inventory [REGION]', 'Inspect recovery capabilities'],
+  ['aws dynamodb-backup TABLE [REGION]', 'Create a backup after interactive confirmation'],
   ['mac disk', 'Show filesystem capacity and selected cache sizes'],
   ['mac large-files [PATH]', 'Find large files; never deletes'],
   ['mac network', 'Run DNS and connectivity diagnostics'],
@@ -344,17 +368,17 @@ function usage(): void {
     [
       'AWS · INSPECTION & OPERATIONS',
       [
-        'aws-whoami',
-        'aws-audit',
-        'aws-stack',
-        'aws-lambda',
-        'aws-api',
-        'aws-iam',
-        'aws-cost',
-        'aws-backup-inventory',
-        'aws-changeset',
-        'aws-recovery-inventory',
-        'aws-dynamodb-backup',
+        'aws whoami',
+        'aws audit',
+        'aws stack',
+        'aws lambda',
+        'aws api',
+        'aws iam',
+        'aws cost',
+        'aws backup-inventory',
+        'aws changeset',
+        'aws recovery-inventory',
+        'aws dynamodb-backup',
       ],
     ],
     [
@@ -409,7 +433,7 @@ function usage(): void {
     'Usage: dw COMMAND [ARGUMENTS]',
     '       dw help [COMMAND]',
     '       dw COMMAND --help',
-    '       dw git|project|test|backup|data|cleanup|mac|node --help   (command families)',
+    '       dw git|project|test|backup|data|cleanup|mac|node|aws --help   (command families)',
     '',
     'Project path resolution: explicit PATH, then CV_PROJECT_DIR, then current directory.',
     'Use -h or --help for command-specific usage.',
@@ -425,7 +449,7 @@ function usage(): void {
   }
   lines.push(
     'IMPORTANT SAFETY NOTES',
-    '  AWS inspection commands are read-only; aws-dynamodb-backup creates a billable backup after confirmation.',
+    '  AWS inspection commands are read-only; aws dynamodb-backup creates a billable backup after confirmation.',
     '  deploy delegates to the guarded container workflow; it does not blindly deploy the current feature branch.',
     '  git sync rebases and pushes. Review the target repository before running it.',
     '  The original Bash cv-bash remains installed and unchanged. Doctor Who edition — formerly cv.',
@@ -531,9 +555,10 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Usage: dw vault-integrity [PROJECT_PATH]',
     'Checks expected repository files, candidate data directories and sizes, package scripts, and secret-like tracked filenames. It reports names only, not secret values.',
   ],
-  'aws-dynamodb-backup': [
-    'Usage: dw aws-dynamodb-backup TABLE_NAME [REGION]',
+  'aws dynamodb-backup': [
+    'Usage: dw aws dynamodb-backup TABLE_NAME [REGION]',
     'Creates an on-demand DynamoDB backup after interactive confirmation. Verify the AWS account, region, table, and potential backup cost before approving.',
+    'Alias: dw aws-dynamodb-backup (permanent).',
   ],
   'cleanup preview': [
     'Usage: dw cleanup preview [PROJECT_PATH]',
@@ -568,55 +593,65 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Does not start or stop services, modify AWS resources, change Git state, or deploy.',
   ],
 
-  'aws-whoami': [
-    'Usage: dw aws-whoami',
+  'aws whoami': [
+    'Usage: dw aws whoami',
     'Displays the active AWS profile, configured region, caller identity, and effective credential-provider configuration.',
     'Read-only; does not print access-key or secret-key values.',
+    'Alias: dw aws-whoami (permanent).',
   ],
-  'aws-audit': [
-    'Usage: dw aws-audit [REGION]',
+  'aws audit': [
+    'Usage: dw aws audit [REGION]',
     'Lists caller identity, selected CloudFormation stacks, up to 50 Lambda functions, and S3 bucket names.',
     'REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. S3 bucket listing is account-wide. Read-only.',
+    'Alias: dw aws-audit (permanent).',
   ],
-  'aws-stack': [
-    'Usage: dw aws-stack STACK_NAME [REGION]',
+  'aws stack': [
+    'Usage: dw aws stack STACK_NAME [REGION]',
     'Describes one CloudFormation stack, including status, reason, outputs, parameters, and up to 25 recent events.',
     'REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Read-only; does not execute change sets.',
+    'Alias: dw aws-stack (permanent).',
   ],
-  'aws-lambda': [
-    'Usage: dw aws-lambda FUNCTION_NAME [REGION]',
+  'aws lambda': [
+    'Usage: dw aws lambda FUNCTION_NAME [REGION]',
     'Displays Lambda runtime, handler, role, timeout, memory, state, update status, modification time, and environment variable names only.',
     'Also lists up to five recent CloudWatch log-stream metadata entries when permitted. Log contents and environment values are not retrieved.',
+    'Alias: dw aws-lambda (permanent).',
   ],
-  'aws-api': [
-    'Usage: dw aws-api HTTPS_URL',
+  'aws api': [
+    'Usage: dw aws api HTTPS_URL',
     'Makes a bounded HTTPS request (20-second timeout), follows HTTPS-only redirects, and reports HTTP status, elapsed time, and effective URL.',
     'Rejects non-HTTPS URLs and URLs containing embedded credentials.',
+    'Alias: dw aws-api (permanent).',
   ],
-  'aws-iam': [
-    'Usage: dw aws-iam',
+  'aws iam': [
+    'Usage: dw aws iam',
     'Inspects caller identity, IAM account summary, up to 100 role names, and up to 100 locally managed policy metadata records.',
     'Does not retrieve policy documents, credentials, access keys, or modify IAM.',
+    'Alias: dw aws-iam (permanent).',
   ],
-  'aws-cost': [
-    'Usage: dw aws-cost [DAYS]',
+  'aws cost': [
+    'Usage: dw aws cost [DAYS]',
     'Queries AWS Cost Explorer for monthly unblended service costs over the preceding lookback window.',
     'DAYS defaults to 30 and must be an integer from 1 through 90. Cost Explorer data may lag. Read-only billing query.',
+    'Alias: dw aws-cost (permanent).',
   ],
-  'aws-backup-inventory': [
-    'Usage: dw aws-backup-inventory [REGION]',
+  'aws backup-inventory': [
+    'Usage: dw aws backup-inventory [REGION]',
     'Inspects S3 bucket versioning and lifecycle metadata, then checks DynamoDB point-in-time recovery status for tables in the selected region.',
     'REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Does not change backup settings.',
+    'Alias: dw aws-backup-inventory (permanent).',
   ],
-  'aws-changeset': [
-    'Usage: dw aws-changeset CHANGE_SET_NAME [REGION]',
+  'aws changeset': [
+    'Usage: dw aws changeset CHANGE_SET_NAME [REGION]',
     'Describes a CloudFormation change set and reports proposed actions, resource types, replacement indicators, and execution status.',
     'REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Never executes or approves the change set.',
+    'Alias: dw aws-changeset (permanent).',
   ],
-  'aws-recovery-inventory': [
-    'Usage: dw aws-recovery-inventory [REGION]',
+  'aws recovery-inventory': [
+    'Usage: dw aws recovery-inventory [REGION]',
     'Inspects DynamoDB point-in-time recovery windows, AWS Backup vault recovery points, and S3 bucket versioning.',
     'REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Read-only inventory.',
+    'Alias: dw aws-recovery-inventory (permanent).',
   ],
   'mac disk': [
     'Usage: dw mac disk',

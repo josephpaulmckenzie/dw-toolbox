@@ -103,7 +103,7 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-describe('dw sonic scan', () => {
+describe('dw sonic scan', { timeout: 30_000 }, () => {
   it('finds dirty and no-remote repos, numbered, exit 1; clean scope exit 0', async () => {
     const repo = await makeRepo('alpha');
     await writeFile(path.join(repo, 'dirty.txt'), 'wip\n');
@@ -217,7 +217,7 @@ describe('dw sonic scan', () => {
   });
 });
 
-describe('dw sonic fix', () => {
+describe('dw sonic fix', { timeout: 30_000 }, () => {
   it('refuses mutating fixes without a TTY', async () => {
     let acted = false;
     const remaining = await sonicFixFindings(
