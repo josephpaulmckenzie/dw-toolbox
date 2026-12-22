@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+failed=0
+echo "Collector's Vault local integrity review: $repo"
+for f in package.json package-lock.json tsconfig.json; do
+  if [[ -f "$f" ]]; then echo "[OK] $f"; else echo "[WARN] missing $f"; fi
+done
+for d in src tests infrastructure; do
+  if [[ -d "$d" ]]; then echo "[OK] directory $d"; else echo "[WARN] directory $d not found"; fi
+done
+if [[ -f package.json ]]; then
+  node -e 'const p=require("./package.json"); const expected=["build","typecheck","test"]; for(const s of expected) console.log(`${p.scripts?.[s] ? "[OK]" : "[WARN]"} npm script ${s}`)'
+fi
+echo
+echo "Potential local catalog/data paths (names and sizes only):"
+for p in data uploads catalog .data; do
+  [[ -e "$p" ]] && du -sh "$p" 2>/dev/null || true
+done
+echo
+echo "Tracked secret-like filenames (names only; contents are never printed):"
+git ls-files | grep -Ei '(^|/)(\.env($|\.)|.*secret.*|.*credential.*|.*private.?key.*)' || true
+echo
+echo "No database records, uploads, or secret values were opened or changed."

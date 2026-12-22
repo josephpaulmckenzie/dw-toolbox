@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  cv-data-backup SOURCE_DIRECTORY [--output DIRECTORY] [--recipient AGE_RECIPIENT]
+  cv-data-backup SOURCE_DIRECTORY [--output DIRECTORY] --gpg
+
+Creates a compressed, encrypted archive of an explicitly selected data directory.
+Encryption:
+  --recipient RECIPIENT  age public recipient (recommended; no password in shell history)
+  --gpg                  GPG symmetric encryption; passphrase is prompted securely
+
+Important:
+  - Does not discover or guess Collector's Vault data locations.
+  - Does not include AWS resources, databases, or cloud object stores.
+  - Excludes common secrets and transient directories by default.
+  - Review the source directory and exclusions before relying on this backup.
+  - SHA-256 sidecar remains valid after moving it beside the encrypted archive.
+  - The output directory must be outside the source directory.
+EOF
+}
+source_dir=""
+out_dir="${CV_DATA_BACKUP_DIR:-$HOME/Backups/collectors-vault-data}"
+recipient=""
+use_gpg=0
+while (($#)); do
+  case "$1" in
+    --output) out_dir="${2:?Missing output directory}"; shift 2 ;;
+    --recipient) recipient="${2:?Missing age recipient}"; shift 2 ;;
+    --gpg) use_gpg=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --*) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    *) [[ -z "$source_dir" ]] || { echo "Only one source directory is supported." >&2; exit 2; }; source_dir="$1"; shift ;;
+  esac
+done
+[[ -n "$source_dir" && -d "$source_dir" ]] || { usage >&2; exit 2; }
+[[ -n "$recipient" || "$use_gpg" == 1 ]] || {
+  echo "Choose encryption explicitly with --recipient AGE_RECIPIENT or --gpg." >&2; exit 2;
+}
+[[ -z "$recipient" || "$use_gpg" == 0 ]] || { echo "Choose either age or GPG, not both." >&2; exit 2; }
+if [[ -n "$recipient" ]]; then
+  command -v age >/dev/null 2>&1 || { echo "age is required. Install it first; no installation was attempted." >&2; exit 2; }
+else
+  command -v gpg >/dev/null 2>&1 || { echo "gpg is required. Install it first; no installation was attempted." >&2; exit 2; }
+fi
+source_dir="$(cd "$source_dir" && pwd -P)"
+mkdir -p "$out_dir"
+out_dir="$(cd "$out_dir" && pwd -P)"
+case "$out_dir/" in
+  "$source_dir/"*) echo "Backup destination must be outside the source directory to prevent self-inclusion: $out_dir" >&2; exit 2 ;;
+esac
+stamp="$(date '+%Y%m%d-%H%M%S')"
+base="$(basename "$source_dir")"
+archive="$out_dir/${base}-data-${stamp}.tar.gz"
+encrypted="$archive.age"
+[[ "$use_gpg" == 1 ]] && encrypted="$archive.gpg"
+manifest="$encrypted.sha256"
+info="$encrypted.info"
+[[ ! -e "$encrypted" && ! -e "$manifest" && ! -e "$info" ]] || { echo "Backup target already exists: $encrypted" >&2; exit 2; }
+echo "Source:      $source_dir"
+echo "Destination: $encrypted"
+echo "Encryption:  $([[ "$use_gpg" == 1 ]] && echo GPG-symmetric || echo age-public-key)"
+echo
+echo "Default exclusions: .git, node_modules, .venv*, venv, caches, .env*, *.pem, *.key, *.p12, *.pfx, *.secret*"
+echo "This is a data-directory archive, not a database-native backup."
+cv_confirm "Create encrypted backup of this exact directory?" || { echo "Cancelled."; exit 0; }
+
+tmp="$(mktemp -d "$out_dir/.cv-data-backup.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+staged="$tmp/$(basename "$encrypted")"
+# Use a tar exclude file to keep policy reviewable.
+cat > "$tmp/excludes" <<'EOF'
+.git
+*/.git
+node_modules
+*/node_modules
+.venv*
+*/.venv*
+venv
+*/venv
+__pycache__
+*/__pycache__
+.pytest_cache
+*/.pytest_cache
+.env
+.env.*
+*/.env
+*/.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret*
+EOF
+if [[ "$use_gpg" == 1 ]]; then
+  tar -czf - --exclude-from="$tmp/excludes" -C "$(dirname "$source_dir")" "$base" |
+    gpg --symmetric --cipher-algo AES256 --output "$staged"
+else
+  tar -czf - --exclude-from="$tmp/excludes" -C "$(dirname "$source_dir")" "$base" |
+    age --recipient "$recipient" --output "$staged"
+fi
+chmod 600 "$staged"
+mv "$staged" "$encrypted"
+(
+  cd "$out_dir"
+  shasum -a 256 "$(basename "$encrypted")" > "$(basename "$manifest")"
+)
+chmod 600 "$manifest"
+cat > "$info" <<EOF
+created_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+source_directory=$source_dir
+archive_format=tar.gz
+encryption=$([[ "$use_gpg" == 1 ]] && echo gpg-symmetric-AES256 || echo age)
+encrypted_file=$(basename "$encrypted")
+checksum_file=$(basename "$manifest")
+EOF
+chmod 600 "$info"
+echo
+echo "Encrypted backup created:"
+echo "$encrypted"
+echo "Checksum:"
+echo "$manifest"
+echo "Keep the age identity private key or GPG passphrase separately. Losing it makes the backup unrecoverable."

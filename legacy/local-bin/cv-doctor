@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+container_name="${CV_TOOLKIT_CONTAINER:-cv-toolkit-deploy}"
+printf "Collector's Vault / project environment doctor\n"
+printf 'Project: %s\n\n' "$repo"
+check() {
+  local label="$1"; shift
+  if "$@" >/dev/null 2>&1; then printf '[OK]   %s\n' "$label"
+  else printf '[MISS] %s\n' "$label"
+  fi
+}
+check "Git available" git --version
+check "Node.js available" node --version
+check "npm available" npm --version
+check "Docker CLI available" docker --version
+check "Docker engine reachable" docker info
+check "AWS CLI available" aws --version
+check "Mac AWS credentials resolve (optional for cv-deploy)" aws sts get-caller-identity
+check "AWS SAM CLI available for local development" sam --version
+check "Python 3 available" python3 --version
+check "Host Playwright Python package available (Linux cv-verify is separate)" python3 -m playwright --version
+if cv_have docker && docker info >/dev/null 2>&1; then
+  check "CV Toolkit container exists ($container_name)" docker container inspect "$container_name"
+  check "CV Toolkit container is running ($container_name)" bash -c '[[ "$(docker inspect --format "{{.State.Status}}" "$1" 2>/dev/null)" == running ]]' _ "$container_name"
+  if docker inspect --format '{{.State.Status}}' "$container_name" 2>/dev/null | grep -qx running; then
+    check "Container cv-deploy executable exists" docker exec "$container_name" test -x /usr/local/bin/cv-deploy
+  fi
+fi
+check "package.json present" test -f package.json
+check "package-lock.json present" test -f package-lock.json
+check "requirements-e2e.txt present" test -f requirements-e2e.txt
+printf '\nVersions:\n'
+for tool in node npm python3 git docker aws sam; do
+  if cv_have "$tool"; then printf '%-10s ' "$tool"; "$tool" --version 2>&1 | head -1 || true; fi
+done
+printf '\nThis command is diagnostic only; it does not install or change anything.\n'

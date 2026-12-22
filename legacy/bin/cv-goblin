@@ -1,0 +1,313 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
+
+const VERSION = '1.0.0';
+const STATE_DIR = path.join(os.homedir(), '.cv-goblin');
+const STATE_FILE = path.join(STATE_DIR, 'state.json');
+const QUESTS = [
+  { name: 'Bug Slayer', description: 'Find a bug. Fix it. Make it regret existing.', xp: 40 },
+  { name: 'Test Goblin', description: 'Add meaningful tests to a part of the vault that needs protection.', xp: 35 },
+  { name: 'Code Janitor', description: 'Remove dead code, confusing names, or unnecessary complexity.', xp: 25 },
+  { name: "Architect's Trial", description: 'Improve one structural weakness without breaking the vault.', xp: 50 },
+  { name: 'Lore Keeper', description: 'Document something future-you would otherwise curse at.', xp: 20 },
+  { name: 'Boss Battle', description: 'Run the complete verification suite and emerge victorious.', xp: 60 },
+  { name: 'Treasure Hunt', description: 'Find one collector-facing improvement hiding in plain sight.', xp: 30 },
+  { name: 'Goblin Gambit', description: 'Make a tiny improvement that makes the app feel delightfully better.', xp: 25 },
+];
+
+const titles = [
+  { xp: 0, title: 'Freshly Spawned Goblin' },
+  { xp: 100, title: 'Git Gremlin' },
+  { xp: 250, title: 'Test Dungeon Delver' },
+  { xp: 500, title: 'Vault Guardian' },
+  { xp: 1000, title: 'Supreme Collector Goblin' },
+  { xp: 2000, title: 'Legendary Code Dragon' },
+];
+
+const quotes = [
+  'The goblin sees your potential. It also sees your semicolons.',
+  'A clean diff is a beautiful thing. The goblin is emotional.',
+  'Tests are tiny goblins that prevent larger goblins from eating production.',
+  'Today we improve the vault. Tomorrow we conquer the compiler.',
+  'The goblin has inspected your code and demands snacks.',
+  'Beware the ancient curse: “It works on my machine.”',
+  'Every bug is just a feature that has wandered away from home.',
+];
+
+const infestationQuotes = [
+  { max: 9, quotes: ['You cannot kill what you do not understand!', 'Every great infestation begins with a single line of code.', 'I was born in a semicolon you forgot!', 'The smallest bug casts the longest shadow.', 'You thought that code was clean? How adorable.'] },
+  { max: 24, quotes: ['Your failure is my evolution!', 'One bug becomes two. Two become a kingdom!', 'I grow stronger with every red test!', 'The code is merely my breeding ground!', 'You fixed one! THREE MORE HAVE AWAKENED!'] },
+  { max: 49, quotes: ['THEY SAID IT WAS A MINOR BUG!', 'I HAVE CONSUMED YOUR TEST SUITE!', 'YOUR STACK TRACE IS MY FAMILY TREE!', 'The mutation is complete. Your refactor was delicious.', 'I am no longer a bug. I am a FEATURE!'] },
+  { max: 74, quotes: ['WELCOME TO MY KINGDOM OF BROKEN EXPECTATIONS!', 'Your codebase is now my habitat!', 'I have nested inside your dependencies!', 'THE RED TESTS ARE MY BATTLE CRY!', 'You brought a lint roller to an infestation!'] },
+  { max: 99, quotes: ['THE BUGPOCALYPSE APPROACHES!', 'NO TEST SHALL SURVIVE MY SWARM!', 'I HAVE EIGHT LEGS AND EIGHT THOUSAND REGRESSIONS!', 'YOUR CI PIPELINE TREMBLES BEFORE ME!', 'THEY MULTIPLY IN THE DARKNESS OF node_modules!'] },
+  { max: 100, quotes: ['BUGPOCALYPSE! THE CODEBASE BELONGS TO ME!', 'ALL TESTS ARE RED. ALL HOPE IS LOST. ALL BUGS ARE FAMILY!', 'THE SWARM HAS ACHIEVED SENTIENCE!', 'YOU SHOULD HAVE RUN THE TESTS YESTERDAY!', 'THE FINAL BOSS HAS ENTERED THE REPOSITORY!'] },
+];
+const victoryQuotes = ['NOOOOO! NOT THE GREEN CHECKMARK!', 'I SHALL RETURN IN YOUR NEXT MERGE!', 'You have defeated me... but not my cousins!', 'The test suite was my only weakness!', 'CURSE YOU, ASSERTIONS!', 'I regret nothing. Except that last deployment.', 'I have been squashed... but my eggs remain in node_modules.'];
+function infestationQuote(level) { return random(infestationQuotes.find(t => level <= t.max)?.quotes || infestationQuotes.at(-1).quotes); }
+
+function loadState() {
+  try {
+    return { xp: 0, questsCompleted: 0, battlesWon: 0, streak: 0, lastQuest: null, achievements: [], infestation: 0, lastBattle: null, ...JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) };
+  } catch {
+    return { xp: 0, questsCompleted: 0, battlesWon: 0, streak: 0, lastQuest: null, achievements: [], infestation: 0, lastBattle: null };
+  }
+}
+function saveState(state) {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
+}
+function random(items) { return items[Math.floor(Math.random() * items.length)]; }
+function titleFor(xp) { return [...titles].reverse().find(t => xp >= t.xp)?.title || titles[0].title; }
+function git(args) {
+  const r = spawnSync('git', args, { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : '';
+}
+function root() {
+  return git(['rev-parse', '--show-toplevel']) || process.cwd();
+}
+function packageScripts() {
+  try { return JSON.parse(fs.readFileSync(path.join(root(), 'package.json'), 'utf8')).scripts || {}; }
+  catch { return {}; }
+}
+function bugArt(level = 0) {
+  const arts = [
+`       \\\\  / 
+        \\\\//
+      .-(oo)-.
+     /  /  \\\\  \\
+    /__/    \\\\__\\
+       /\\\\  /\\\\
+      /  \\\\/  \\\\`,
+`       \\\\    / 
+        \\\\  //
+     .--(o  o)--.
+    /  /|  ^  |\\\\  \\
+   /__/ |_____| \\\\__\\
+      /  /|\\\\  \\\\
+     /__/ | \\\\__\\\\`,
+`     \\\\      /\\\\      /
+      \\\\    //\\\\    //
+    .--\\\\--(O  O)--/--.
+   /  /\\\\  \\\\__/  /\\\\  \\\\
+  /__/  \\\\__/\\\\__/  \\\\__\\\\
+    /\\\\  /  ||  \\\\  /\\\\
+   /  \\\\_/   ||   \\\\_/  \\\\
+  /____/    /  \\\\    \\\\____\\\\`,
+`  \\\\      /\\\\        /\\\\      /
+   \\\\    //\\\\      //\\\\    //
+    \\\\  //  \\\\____//  \\\\  //
+ .---\\\\-/----(O  O)----\\\\-/---.
+|  /\\\\  \\\\____/\\\\____/  /\\\\  |
+| /  \\\\__/\\\\__/  \\\\__/\\\\  \\\\ |
+|/___/  \\\\  ||  ||  /  \\\\___\\\\|
+  /\\\\   /\\\\ ||  || /\\\\   /\\\\
+ /  \\\\_/  \\\\||  ||/  \\\\_/  \\\\
+/____/    /_||__||_\\\\    \\\\____\\\\`,
+` \\\\    /\\\\      /\\\\      /\\\\    /
+  \\\\  //\\\\    //\\\\    //\\\\  //
+   \\\\//  \\\\__//  \\\\__//  \\\\//
+  .--(O  O)--(O  O)--(O  O)--.
+ /  /\\\\____/\\\\____/\\\\____/\\\\  \\\\
+|__/  \\\\__/  \\\\__/  \\\\__/  \\\\__|
+  \\\\  /  ||  \\\\  ||  \\\\  ||  \\\\  /
+   \\\\_/   ||   \\\\ ||   \\\\ ||   \\\\_/
+  /______/  \\\\__||__\\\\  \\\\______\\\\`
+  ];
+  return arts[Math.min(level, arts.length - 1)];
+}
+function printBanner() {
+  const state = loadState();
+  const level = Math.min(4, Math.ceil((state.infestation || 0) / 10));
+  console.log('');
+  console.log(bugArt(level));
+  console.log('');
+  console.log('  ██████╗  ██╗   ██╗     ██████╗  ██████╗  ██████╗ ██╗');
+  console.log('  ██╔════╝  ██║   ██║    ██╔════╝ ██╔══██╗ ██╔══██╗██║');
+  console.log('  ██║  ███╗ ██║   ██║    ██║  ███╗██████╔╝ ██████╔╝██║');
+  console.log('  ██║   ██║ ██║   ██║    ██║   ██║██╔══██╗ ██╔══██╗██║');
+  console.log('  ╚██████╔╝ ╚██████╔╝    ╚██████╔╝██║  ██║ ██║  ██║██║');
+  console.log('   ╚═════╝   ╚═════╝      ╚═════╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝╚═╝');
+  console.log('  ─────────────────────────────────────────────────────');
+  if (state.infestation > 0) {
+    console.log(`  🪲 INFESTATION LEVEL: ${state.infestation}`);
+  } else {
+    console.log('  🧼 BUG-FREE. THE GOBLIN IS HUNTING.');
+  }
+}
+function addXP(state, amount, reason) {
+  const old = state.xp;
+  state.xp += amount;
+  console.log(`\n✨ +${amount} XP — ${reason}`);
+  const oldTitle = titleFor(old), newTitle = titleFor(state.xp);
+  if (oldTitle !== newTitle) console.log(`🏅 TITLE UNLOCKED: ${newTitle}!`);
+}
+function cmdSummon() {
+  printBanner();
+  const state = loadState();
+  const branch = git(['branch', '--show-current']) || 'not in a Git repository';
+  const status = git(['status', '--short']);
+  console.log(`  ${random(['The goblin crawls out of your terminal.', 'A tiny creature emerges from the npm cache.', 'Your codebase has summoned its guardian.'])}`);
+  console.log(`  Branch: ${branch}`);
+  console.log(`  Working tree: ${status ? 'DIRTY (the goblin is suspicious)' : 'CLEAN (the goblin approves)'}`);
+  console.log(`  Level title: ${titleFor(state.xp)}`);
+  console.log(`  XP: ${state.xp} | Quests: ${state.questsCompleted} | Boss wins: ${state.battlesWon}`);
+  console.log(`\n  🗯️  "${random(quotes)}"`);
+  console.log('\n  Try: cv-goblin quest | battle | status | roast | help\n');
+}
+function cmdQuest() {
+  printBanner();
+  const state = loadState();
+  const quest = random(QUESTS);
+  state.lastQuest = { ...quest, issuedAt: new Date().toISOString() };
+  saveState(state);
+  console.log('  📜 QUEST ACCEPTED (well, offered)');
+  console.log(`  ── ${quest.name} ──`);
+  console.log(`  ${quest.description}`);
+  console.log(`  Reward: ${quest.xp} XP`);
+  console.log('\n  When you finish: cv-goblin complete');
+}
+function cmdComplete() {
+  const state = loadState();
+  if (!state.lastQuest) {
+    console.log('The goblin has no quest on record. Try: cv-goblin quest');
+    return;
+  }
+  addXP(state, state.lastQuest.xp, state.lastQuest.name);
+  state.questsCompleted++;
+  state.lastQuest = null;
+  if (state.questsCompleted >= 1 && !state.achievements.includes('first-quest')) {
+    state.achievements.push('first-quest');
+    console.log('🏆 ACHIEVEMENT: First Quest!');
+  }
+  saveState(state);
+  console.log('🧌 The goblin nods respectfully. It is rare.');
+}
+function parseFailedTests(output) {
+  // Vitest's detailed failure report commonly ends each failed test with [1/5],
+  // [2/5], etc. Count those markers before relying on summary text, which can
+  // vary by Vitest version and reporter.
+  const failureMarkers = [...output.matchAll(/\[(\d+)\/(\d+)\]/g)];
+  if (failureMarkers.length) {
+    const failedIndexes = new Set(failureMarkers.map((match) => Number(match[1])));
+    const totals = new Set(failureMarkers.map((match) => Number(match[2])));
+    if (totals.size === 1) return failedIndexes.size;
+  }
+
+  const patterns = [
+    /Tests\s+(\d+)\s+failed/i,
+    /(?:test files|Tests)\s+[^\n]*?(\d+)\s+failed/i,
+    /\b(\d+)\s+(?:tests?|specs?)\s+(?:failed|failing)\b/i,
+    /\b(\d+)\s+failed\b/i,
+    /(?:failed|failing)\s*[:=]?\s*(\d+)/i,
+  ];
+  for (const pattern of patterns) {
+    const match = output.match(pattern);
+    if (match?.[1]) return Number(match[1]);
+  }
+  return null;
+}
+
+function cmdBattle() {
+  printBanner();
+  const scripts = packageScripts();
+  const candidates = ['test', 'verify', 'check'];
+  const chosen = candidates.find(s => scripts[s]);
+  if (!chosen) {
+    console.log('  The goblin cannot find a test/verify/check script in package.json.');
+    console.log('  Add one and summon the battle again.');
+    return;
+  }
+  console.log(`  ⚔️  BOSS BATTLE: npm run ${chosen}`);
+  console.log('  The bug has been released into the arena...\\n');
+  const result = spawnSync('npm', ['run', chosen], { cwd: root(), encoding: 'utf8' });
+  const output = `${result.stdout || ''}${result.stderr || ''}`;
+  if (output) process.stdout.write(output);
+  const state = loadState();
+  const failures = parseFailedTests(output);
+  state.lastBattle = { command: `npm run ${chosen}`, exitCode: result.status, failures, at: new Date().toISOString() };
+  if (result.status === 0) {
+    console.log('\\n  💥 VICTORY! THE BUG HAS BEEN SQUASHED.');
+    console.log(`  🗯️  ${random(victoryQuotes)}`);
+    state.infestation = 0;
+    state.battlesWon++;
+    addXP(state, 60, 'Bug Squashing Victory');
+    if (!state.achievements.includes('boss-win')) {
+      state.achievements.push('boss-win');
+      console.log('  🏆 ACHIEVEMENT: First Bug Squashed!');
+    }
+    if (!state.achievements.includes('bug-exterminator')) {
+      state.achievements.push('bug-exterminator');
+      console.log('  🏆 ACHIEVEMENT: Bug Exterminator!');
+    }
+  } else {
+    const growth = failures === null ? 1 : Math.max(1, failures);
+    state.infestation = Math.min(100, (state.infestation || 0) + growth);
+    console.log('\\n  🪲 BUG DETECTED! THE CREATURE HAS MUTATED.');
+    console.log(`  ${failures === null ? 'Failure count unavailable' : `${failures} test failure(s)`}. Infestation +${growth}.`);
+    console.log(`  Current infestation: ${state.infestation}/100`);
+    if (state.infestation >= 50) console.log('  ☠️ CODEBASE INFESTATION! THE BUG IS ENORMOUS.');
+    else if (state.infestation >= 25) console.log('  🐛 MUTANT BUG! It has grown extra legs.');
+    else if (state.infestation >= 10) console.log('  🪳 THE BUG IS GETTING BIG.');
+    else console.log('  🪲 A little bug is lurking in the code.');
+    console.log(`  🗯️  \"${infestationQuote(state.infestation)}\"`);
+  }
+  saveState(state);
+  process.exitCode = result.status === 0 ? 0 : 1;
+}
+function cmdStatus() {
+  const state = loadState();
+  printBanner();
+  console.log(`  Level: ${titleFor(state.xp)}`);
+  console.log(`  XP: ${state.xp}`);
+  console.log(`  Quests completed: ${state.questsCompleted}`);
+  console.log(`  Boss battles won: ${state.battlesWon}`);
+  console.log(`  Bug infestation: ${state.infestation || 0}/100`);
+  console.log(`  Achievements: ${state.achievements.length ? state.achievements.join(', ') : 'none yet'}`);
+  console.log(`  Current quest: ${state.lastQuest ? state.lastQuest.name : 'none'}`);
+  console.log(`  Save file: ${STATE_FILE}`);
+}
+function cmdRoast() {
+  printBanner();
+  const branch = git(['branch', '--show-current']) || 'unknown branch';
+  const status = git(['status', '--short']);
+  const diff = git(['diff', '--stat']);
+  const scripts = packageScripts();
+  console.log(`  🧌 The goblin examines ${branch}...`);
+  if (status) console.log('  🔥 Your working tree is dirty. The goblin calls this “spicy”.');
+  else console.log('  🧼 Clean working tree. The goblin is disappointed there is nothing to lick.');
+  if (branch === 'main' || branch === 'master') console.log('  ⚠️  You are on the main branch. The goblin recommends a feature branch.');
+  if (!scripts.test) console.log('  🧪 No npm test script. The goblin is concerned.');
+  if (diff) console.log(`  📦 Diff summary:\n${diff}`);
+  console.log(`  🗯️  ${random(quotes)}`);
+}
+function help() {
+  console.log(`CV Goblin ${VERSION}
+
+Usage:
+  cv-goblin summon      Wake the goblin
+  cv-goblin quest       Receive a randomized development quest
+  cv-goblin complete    Claim XP for the current quest
+  cv-goblin battle      Run your test/verify/check script
+  cv-goblin status      View XP, titles, and achievements
+  cv-goblin roast      Get a codebase roast
+  cv-goblin help        Show commands
+
+State is stored locally in ~/.cv-goblin/state.json.`);
+}
+const command = process.argv[2] || 'summon';
+switch (command) {
+  case 'summon': case 'hello': cmdSummon(); break;
+  case 'quest': cmdQuest(); break;
+  case 'complete': cmdComplete(); break;
+  case 'battle': cmdBattle(); break;
+  case 'status': cmdStatus(); break;
+  case 'roast': cmdRoast(); break;
+  case 'help': case '-h': case '--help': help(); break;
+  case 'version': case '-v': console.log(`cv-goblin ${VERSION}`); break;
+  default: console.error(`Unknown command: ${command}`); help(); process.exitCode = 2;
+}

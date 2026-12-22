@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if ! command -v docker >/dev/null 2>&1; then echo "Docker CLI not installed."; exit 1; fi
+echo "Docker version:"
+docker version --format 'Client: {{.Client.Version}}{{"\n"}}Server: {{.Server.Version}}' 2>&1 || true
+echo
+echo "Docker context:"
+docker context show 2>&1 || true
+echo
+echo "Engine:"
+docker info --format 'OS={{.OSType}} Arch={{.Architecture}} CPUs={{.NCPU}} Memory={{.MemTotal}}' 2>&1 || true
+echo
+if command -v colima >/dev/null 2>&1; then
+  echo "Colima status:"
+  colima status 2>&1 || true
+fi
+echo
+echo "Containers:"
+docker ps -a 2>&1 || true
+echo "Images:"
+docker image ls 2>&1 || true
+echo "Read-only diagnostics."

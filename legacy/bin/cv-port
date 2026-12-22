@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -gt 1 ]]; then echo "Usage: cv-port [port]" >&2; exit 2; fi
+if [[ $# -eq 1 ]]; then
+  port="$1"
+  echo "=== PORT $port ==="
+  lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null || echo "No TCP listener found on port $port."
+else
+  echo "=== TCP LISTENERS ==="
+  lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | head -60 || true
+fi

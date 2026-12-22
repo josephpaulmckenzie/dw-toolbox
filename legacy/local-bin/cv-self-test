@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ -f "$SCRIPT_DIR/../install.sh" ]]; then
+  ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+else
+  ROOT="${CV_TOOLKIT_DIR:-$HOME/Developer/collectors-vault-ops-toolkit}"
+fi
+BIN_SOURCE="$ROOT/bin"
+SOURCE_ONLY=0
+if [[ "${1:-}" == "--source-only" ]]; then SOURCE_ONLY=1; shift; fi
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'HELP'
+cv self-test [--source-only]
+
+Runs the CV toolkit's local regression suite. Tests shell syntax, command
+routing, argument forwarding, help routes, installer behavior, and selected
+safety/fixture cases. External AWS, Docker, SSH, Time Machine, and live noVNC
+operations are never executed.
+
+--source-only  Skip checks against the currently installed ~/bin/cv and
+               ~/.local/bin helpers. Useful immediately after editing source.
+HELP
+  exit 0
+fi
+[[ $# -eq 0 ]] || { echo "Unknown option: $1" >&2; exit 2; }
+[[ -f "$BIN_SOURCE/cv" && -f "$ROOT/install.sh" ]] || {
+  echo "ERROR: toolkit source not found at $ROOT" >&2
+  echo "Set CV_TOOLKIT_DIR or run from the toolkit's bin directory." >&2
+  exit 2
+}
+
+passed=0
+failed=0
+skipped=0
+pass() { printf '[PASS] %s\n' "$1"; passed=$((passed + 1)); }
+fail() { printf '[FAIL] %s\n' "$1" >&2; failed=$((failed + 1)); }
+skip() { printf '[SKIP] %s\n' "$1"; skipped=$((skipped + 1)); }
+
+printf 'CV Toolkit self-test\nSource: %s\n\n' "$ROOT"
+
+# 1. Parse every toolkit shell script.
+syntax_failed=0
+for file in "$BIN_SOURCE"/* "$ROOT/install.sh"; do
+  [[ -f "$file" ]] || continue
+  if bash -n "$file" >/dev/null 2>&1; then
+    :
+  else
+    printf '  Syntax error: %s\n' "$file" >&2
+    syntax_failed=1
+  fi
+done
+if (( syntax_failed == 0 )); then pass "Bash syntax: all bin scripts and install.sh"; else fail "Bash syntax"; fi
+
+# 2. Route inventory. The third field is the target directory: local or personal.
+route_count=0
+route_failed=0
+while read -r command target location; do
+  [[ -n "$command" ]] || continue
+  route_count=$((route_count + 1))
+  case "$location" in
+    local)
+      [[ -f "$BIN_SOURCE/$target" ]] || { printf '  Missing source helper: %s\n' "$target" >&2; route_failed=1; }
+      if (( SOURCE_ONLY == 0 )) && [[ ! -x "$HOME/.local/bin/$target" ]]; then
+        printf '  Missing installed helper: %s\n' "$HOME/.local/bin/$target" >&2
+        route_failed=1
+      fi
+      ;;
+    personal)
+      if (( SOURCE_ONLY == 0 )) && [[ ! -x "$HOME/bin/$target" ]]; then
+        printf '  Missing personal helper: %s\n' "$HOME/bin/$target" >&2
+        route_failed=1
+      fi
+      ;;
+  esac
+done <<'ROUTES'
+status cv-status local
+snapshot cv-snapshot local
+doctor cv-doctor local
+test cv-test local
+preflight cv-preflight local
+release-check cv-release-check local
+verify cv-verify local
+mcp cv-mcp-control personal
+deploy cv-deploy local
+aws-whoami cv-aws-whoami local
+aws-audit cv-aws-audit local
+aws-stack cv-aws-stack local
+aws-lambda cv-aws-lambda local
+aws-api cv-aws-api local
+disk cv-space local
+large-files cv-large-files local
+network cv-network local
+docker cv-docker local
+novnc cv-novnc local
+git-check cv-check-git local
+git-recovery cv-git-recovery local
+backup cv-backup local
+backup-verify cv-backup-verify local
+cleanup-preview cv-cleanup-preview local
+cleanup-safe cv-clean-generated local
+aws-iam cv-aws-iam local
+aws-cost cv-aws-cost local
+aws-backup-inventory cv-aws-backup-inventory local
+aws-changeset cv-aws-changeset local
+vault-integrity cv-vault-integrity local
+config-check cv-config-check local
+node-audit cv-node-audit local
+playwright cv-playwright local
+mac-backup cv-mac-backup local
+mac-startup cv-mac-startup local
+pi-health cv-pi-health local
+report-json cv-report-json local
+recovery-plan cv-recovery-plan local
+data-backup cv-data-backup local
+data-verify cv-data-verify local
+data-restore-drill cv-data-restore-drill local
+aws-recovery-inventory cv-aws-recovery-inventory local
+aws-dynamodb-backup cv-aws-dynamodb-backup local
+self-test cv-self-test local
+integration-test cv-integration-test local
+hardening-test cv-hardening-test local
+ROUTES
+if (( route_failed == 0 )); then pass "Command helper inventory: $route_count routes"; else fail "Command helper inventory"; fi
+
+# 3. Test dispatch and argument forwarding against harmless stubs in a temporary HOME.
+tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/cv-self-test.XXXXXX")"
+trap 'rm -rf "$tmp_root"' EXIT
+test_home="$tmp_root/home"
+mkdir -p "$test_home/bin" "$test_home/.local/bin"
+cp "$BIN_SOURCE/cv" "$test_home/bin/cv"
+log_file="$tmp_root/dispatch.log"
+
+make_stub() {
+  local path="$1"
+  cat > "$path" <<'STUB'
+#!/usr/bin/env bash
+if [[ -n "${CV_SELF_TEST_LOG:-}" ]]; then
+  printf '%s\n' "${0##*/}" "$@" > "$CV_SELF_TEST_LOG"
+else
+  printf 'stub help: %s %s\n' "${0##*/}" "$*"
+fi
+STUB
+  chmod 0755 "$path"
+}
+
+dispatch_failed=0
+while read -r command target location; do
+  [[ -n "$command" ]] || continue
+  if [[ "$location" == personal ]]; then
+    make_stub "$test_home/bin/$target"
+  else
+    make_stub "$test_home/.local/bin/$target"
+  fi
+  : > "$log_file"
+  if HOME="$test_home" CV_SELF_TEST_LOG="$log_file" bash "$test_home/bin/cv" "$command" "sentinel-one" "two words" >/dev/null 2>&1; then
+    actual="$(sed -n '1p' "$log_file" 2>/dev/null || true)"
+    arg1="$(sed -n '2p' "$log_file" 2>/dev/null || true)"
+    arg2="$(sed -n '3p' "$log_file" 2>/dev/null || true)"
+    if [[ "$actual" == "$target" && "$arg1" == "sentinel-one" && "$arg2" == "two words" ]]; then
+      :
+    else
+      printf '  Dispatch mismatch: %s -> %s (got %s)\n' "$command" "$target" "$actual" >&2
+      dispatch_failed=1
+    fi
+  else
+    printf '  Dispatch exited nonzero: %s\n' "$command" >&2
+    dispatch_failed=1
+  fi
+done <<'ROUTES'
+status cv-status local
+snapshot cv-snapshot local
+doctor cv-doctor local
+test cv-test local
+preflight cv-preflight local
+release-check cv-release-check local
+verify cv-verify local
+mcp cv-mcp-control personal
+deploy cv-deploy local
+aws-whoami cv-aws-whoami local
+aws-audit cv-aws-audit local
+aws-stack cv-aws-stack local
+aws-lambda cv-aws-lambda local
+aws-api cv-aws-api local
+disk cv-space local
+large-files cv-large-files local
+network cv-network local
+docker cv-docker local
+novnc cv-novnc local
+git-check cv-check-git local
+git-recovery cv-git-recovery local
+backup cv-backup local
+backup-verify cv-backup-verify local
+cleanup-preview cv-cleanup-preview local
+cleanup-safe cv-clean-generated local
+aws-iam cv-aws-iam local
+aws-cost cv-aws-cost local
+aws-backup-inventory cv-aws-backup-inventory local
+aws-changeset cv-aws-changeset local
+vault-integrity cv-vault-integrity local
+config-check cv-config-check local
+node-audit cv-node-audit local
+playwright cv-playwright local
+mac-backup cv-mac-backup local
+mac-startup cv-mac-startup local
+pi-health cv-pi-health local
+report-json cv-report-json local
+recovery-plan cv-recovery-plan local
+data-backup cv-data-backup local
+data-verify cv-data-verify local
+data-restore-drill cv-data-restore-drill local
+aws-recovery-inventory cv-aws-recovery-inventory local
+aws-dynamodb-backup cv-aws-dynamodb-backup local
+self-test cv-self-test local
+integration-test cv-integration-test local
+hardening-test cv-hardening-test local
+ROUTES
+if (( dispatch_failed == 0 )); then pass "Dispatcher: argument forwarding for $route_count commands"; else fail "Dispatcher argument forwarding"; fi
+
+# 4. Both documented help forms must work for every route.
+help_failed=0
+while read -r command target location; do
+  [[ -n "$command" ]] || continue
+  if ! HOME="$test_home" bash "$test_home/bin/cv" help "$command" >/dev/null 2>&1; then
+    printf '  Failed: cv help %s\n' "$command" >&2
+    help_failed=1
+  fi
+  if ! HOME="$test_home" bash "$test_home/bin/cv" "$command" --help >/dev/null 2>&1; then
+    printf '  Failed: cv %s --help\n' "$command" >&2
+    help_failed=1
+  fi
+done <<'ROUTES'
+status cv-status local
+snapshot cv-snapshot local
+doctor cv-doctor local
+test cv-test local
+preflight cv-preflight local
+release-check cv-release-check local
+verify cv-verify local
+mcp cv-mcp-control personal
+deploy cv-deploy local
+aws-whoami cv-aws-whoami local
+aws-audit cv-aws-audit local
+aws-stack cv-aws-stack local
+aws-lambda cv-aws-lambda local
+aws-api cv-aws-api local
+disk cv-space local
+large-files cv-large-files local
+network cv-network local
+docker cv-docker local
+novnc cv-novnc local
+git-check cv-check-git local
+git-recovery cv-git-recovery local
+backup cv-backup local
+backup-verify cv-backup-verify local
+cleanup-preview cv-cleanup-preview local
+cleanup-safe cv-clean-generated local
+aws-iam cv-aws-iam local
+aws-cost cv-aws-cost local
+aws-backup-inventory cv-aws-backup-inventory local
+aws-changeset cv-aws-changeset local
+vault-integrity cv-vault-integrity local
+config-check cv-config-check local
+node-audit cv-node-audit local
+playwright cv-playwright local
+mac-backup cv-mac-backup local
+mac-startup cv-mac-startup local
+pi-health cv-pi-health local
+report-json cv-report-json local
+recovery-plan cv-recovery-plan local
+data-backup cv-data-backup local
+data-verify cv-data-verify local
+data-restore-drill cv-data-restore-drill local
+aws-recovery-inventory cv-aws-recovery-inventory local
+aws-dynamodb-backup cv-aws-dynamodb-backup local
+self-test cv-self-test local
+integration-test cv-integration-test local
+hardening-test cv-hardening-test local
+ROUTES
+if (( help_failed == 0 )); then pass "Help routes: both forms for $route_count commands"; else fail "Help routes"; fi
+
+# 5. Unknown commands must return the documented usage error.
+if HOME="$test_home" bash "$test_home/bin/cv" definitely-not-a-command >/dev/null 2>&1; then
+  fail "Unknown command rejection"
+else
+  code=$?
+  if [[ "$code" == 2 ]]; then pass "Unknown command returns exit code 2"; else fail "Unknown command returned $code, expected 2"; fi
+fi
+
+# 6. Installer test in an isolated HOME; never touches the real installation.
+install_home="$tmp_root/install-home"
+mkdir -p "$install_home"
+if HOME="$install_home" bash "$ROOT/install.sh" >/dev/null 2>&1 &&
+   [[ -x "$install_home/bin/cv" ]] &&
+   [[ ! -e "$install_home/.local/bin/cv" ]] &&
+   [[ -x "$install_home/.local/bin/cv-self-test" ]] &&
+   grep -qF '# CV Toolkit command path' "$install_home/.zshrc"; then
+  pass "Installer: isolated install, helper placement, and PATH setup"
+else
+  fail "Installer isolated regression"
+fi
+
+# 7. Non-interactive cleanup must refuse and preserve the fixture.
+cleanup_project="$tmp_root/cleanup-project"
+mkdir -p "$cleanup_project/.pytest_cache"
+printf 'keep\n' > "$cleanup_project/.pytest_cache/keep.txt"
+CV_PROJECT_DIR="$cleanup_project" bash "$BIN_SOURCE/cv-clean-generated" </dev/null >/dev/null 2>&1 || true
+if [[ -f "$cleanup_project/.pytest_cache/keep.txt" ]]; then
+  pass "Cleanup safety: non-interactive invocation preserves files"
+else
+  fail "Cleanup safety: cache fixture was removed"
+fi
+
+# 8. Verify a real temporary tar archive and checksum.
+backup_fixture="$tmp_root/backup-fixture"
+mkdir -p "$backup_fixture"
+printf 'fixture\n' > "$backup_fixture/payload.txt"
+archive="$tmp_root/fixture.tar.gz"
+if tar -czf "$archive" -C "$backup_fixture" payload.txt &&
+   (cd "$tmp_root" && shasum -a 256 fixture.tar.gz > fixture.tar.gz.sha256) &&
+   bash "$BIN_SOURCE/cv-backup-verify" "$archive" >/dev/null 2>&1; then
+  pass "Backup verification: temporary archive and SHA-256 sidecar"
+else
+  fail "Backup verification fixture"
+fi
+
+# 9. JSON validator fixture, when Node.js is available.
+if command -v node >/dev/null 2>&1; then
+  json_good="$tmp_root/json-good"
+  json_bad="$tmp_root/json-bad"
+  mkdir -p "$json_good" "$json_bad"
+  printf '{"ok":true}\n' > "$json_good/settings.json"
+  printf '{"ok":\n' > "$json_bad/settings.json"
+  if bash "$BIN_SOURCE/cv-config-check" "$json_good" >/dev/null 2>&1 &&
+     ! bash "$BIN_SOURCE/cv-config-check" "$json_bad" >/dev/null 2>&1; then
+    pass "JSON validation: accepts valid and rejects malformed JSON"
+  else
+    fail "JSON validation fixture"
+  fi
+else
+  skip "JSON validation fixture (Node.js unavailable)"
+fi
+
+# 10. Confirm the shared confirmation helper refuses non-interactive input.
+if bash -c 'source "$1"; cv_confirm "self-test confirmation"' _ "$BIN_SOURCE/_cv-common" </dev/null >/dev/null 2>&1; then
+  fail "Confirmation helper accepted non-interactive input"
+else
+  code=$?
+  if [[ "$code" == 2 ]]; then pass "Confirmation helper refuses non-interactive input"; else fail "Confirmation helper exit code $code"; fi
+fi
+
+# 11. Check the active installation against source, unless explicitly source-only.
+if (( SOURCE_ONLY == 1 )); then
+  skip "Installed-file parity (source-only mode)"
+else
+  parity_failed=0
+  if ! cmp -s "$BIN_SOURCE/cv" "$HOME/bin/cv"; then
+    printf '  ~/bin/cv differs from toolkit source; run install.sh\n' >&2
+    parity_failed=1
+  fi
+  if [[ -e "$HOME/.local/bin/cv" ]]; then
+    printf '  Competing ~/.local/bin/cv launcher still exists\n' >&2
+    parity_failed=1
+  fi
+  for file in "$BIN_SOURCE"/*; do
+    [[ -f "$file" ]] || continue
+    name="${file##*/}"
+    [[ "$name" == "cv" ]] && continue
+    if ! cmp -s "$file" "$HOME/.local/bin/$name"; then
+      printf '  Installed helper differs or is missing: %s\n' "$name" >&2
+      parity_failed=1
+    fi
+  done
+  [[ -x "$HOME/bin/cv-mcp-control" ]] || { printf '  Missing ~/bin/cv-mcp-control\n' >&2; parity_failed=1; }
+  if (( parity_failed == 0 )); then pass "Installed launcher and helper parity"; else fail "Installed-file parity"; fi
+fi
+
+printf '\n===== SELF-TEST RESULTS =====\n'
+printf 'Passed:  %s\nFailed:  %s\nSkipped: %s\n' "$passed" "$failed" "$skipped"
+printf 'Routes checked: %s\n' "$route_count"
+if (( failed > 0 )); then
+  printf 'Toolkit self-test FAILED.\n' >&2
+  exit 1
+fi
+printf 'Toolkit self-test PASSED. Live external integrations were not invoked.\n'

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+name="${1:-}"
+region="${2:-${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-2}}}"
+[[ -n "$name" ]] || { echo "Usage: cv-aws-changeset CHANGE_SET_NAME [REGION]" >&2; exit 2; }
+echo "Inspecting change set only. This command will NOT execute it."
+aws cloudformation describe-change-set --change-set-name "$name" --region "$region" \
+  --query '{Name:ChangeSetName,Stack:StackName,Status:Status,Execution:ExecutionStatus,Reason:StatusReason,Changes:Changes[].{Action:ResourceChange.Action,LogicalId:ResourceChange.LogicalResourceId,Type:ResourceChange.ResourceType,Replacement:ResourceChange.Replacement,Scope:ResourceChange.Scope}}' \
+  --output json

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+cv_info "Git review: $repo"
+git status --short --branch
+printf '\nWhitespace errors in tracked diff:\n'
+git diff --check
+git diff --cached --check
+printf '\nChange summary:\n'
+git diff --stat
+git diff --cached --stat
+printf '\nUntracked files:\n'
+git ls-files --others --exclude-standard

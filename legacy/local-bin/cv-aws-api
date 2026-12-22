@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+url="${1:-}"
+[[ -n "$url" ]] || { echo "Usage: cv-aws-api https://api.example.com[/health]"; exit 2; }
+case "$url" in https://*) ;; *) echo "Refusing non-HTTPS URL. Supply an https:// endpoint." >&2; exit 2 ;; esac
+command -v curl >/dev/null 2>&1 || { echo "curl is required." >&2; exit 2; }
+body_file="$(mktemp)"
+trap 'rm -f "$body_file"' EXIT
+curl --fail --show-error --silent --location --max-time 20 \
+  --output "$body_file" --write-out '\nHTTP %{http_code} | %{time_total}s | %{url_effective}\n' "$url"
+cat "$body_file"

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+days="${1:-30}"
+[[ "$days" =~ ^[0-9]+$ ]] && (( days >= 1 && days <= 90 )) || {
+  echo "Usage: cv-aws-cost [DAYS: 1..90]" >&2; exit 2;
+}
+end="$(date -u +%Y-%m-%d)"
+start="$(python3 - "$days" "$end" <<'PY'
+from datetime import date, timedelta
+import sys
+print(date.fromisoformat(sys.argv[2]) - timedelta(days=int(sys.argv[1])))
+PY
+)"
+echo "AWS cost summary: $start through $end (Cost Explorer data can lag)"
+aws ce get-cost-and-usage --time-period "Start=$start,End=$end" \
+  --granularity MONTHLY --metrics UnblendedCost \
+  --group-by Type=DIMENSION,Key=SERVICE \
+  --query 'ResultsByTime[].{Start:TimePeriod.Start,End:TimePeriod.End,Services:Groups[].{Service:Keys[0],Amount:Metrics.UnblendedCost.Amount,Unit:Metrics.UnblendedCost.Unit}}' \
+  --output json

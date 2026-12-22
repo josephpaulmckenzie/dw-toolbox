@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+cv_info "Release readiness review"
+git status --short --branch
+branch="$(git branch --show-current)"
+[[ -n "$branch" ]] || { cv_err "Detached HEAD; stop and inspect."; exit 2; }
+printf '\nCurrent branch: %s\n' "$branch"
+git diff --check
+git diff --cached --check
+if [[ -n "$(git status --porcelain)" ]]; then
+  cv_warn "Working tree is not clean. Do not release until changes are reviewed and committed."
+fi
+if git remote get-url origin >/dev/null 2>&1; then
+  git fetch --quiet origin
+  printf '\nBranch comparison with origin/main:\n'
+  git rev-list --left-right --count HEAD...origin/main 2>/dev/null || true
+else
+  cv_warn "No origin remote configured."
+fi
+printf '\nRecent commits:\n'
+git --no-pager log -8 --oneline --decorate
+printf '\nNo push, merge, tag, or deployment was performed.\n'

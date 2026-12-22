@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo="${1:-${CV_PROJECT_DIR:-}}"
+if [[ -z "$repo" ]]; then echo "Usage: cv-git [repo-path] (or set CV_PROJECT_DIR)" >&2; exit 2; fi
+if ! git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo "Not a Git repository: $repo" >&2; exit 2; fi
+echo "=== GIT SNAPSHOT ==="
+git -C "$repo" status --short --branch
+echo
+echo "Recent commits:"
+git -C "$repo" log -5 --oneline --decorate
+echo
+echo "Remotes:"
+git -C "$repo" remote -v
+echo
+echo "Tracked branches:"
+git -C "$repo" branch -vv

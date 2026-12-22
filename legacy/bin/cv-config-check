@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+echo "Configuration inventory: $repo"
+for f in package.json tsconfig.json playwright.config.ts playwright.config.js vitest.config.ts jest.config.ts; do
+  [[ -f "$f" ]] && echo "[FOUND] $f"
+done
+echo
+echo "Validate tracked JSON files (excluding dependencies/build output):"
+failed=0
+while IFS= read -r -d '' f; do
+  if node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$f" >/dev/null 2>&1; then
+    echo "[OK] $f"
+  else
+    echo "[INVALID] $f"
+    failed=1
+  fi
+done < <(find . -path './node_modules' -prune -o -path './.git' -prune -o -path './dist' -prune -o -type f -name '*.json' -print0)
+exit "$failed"

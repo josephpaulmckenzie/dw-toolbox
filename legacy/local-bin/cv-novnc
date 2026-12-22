@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+LAB_DIR="$HOME/Documents/Code/novnc-lab"
+if [[ -n "${CV_NOVNC_LAB_DIR:-}" ]]; then LAB_DIR="$CV_NOVNC_LAB_DIR"; fi
+
+usage() {
+  cat <<'EOF'
+cv novnc — manage the separate local noVNC Docker lab
+
+Usage:
+  cv novnc start       Build and start the desktop container
+  cv novnc stop        Stop and remove the lab container
+  cv novnc restart     Restart an existing desktop container
+  cv novnc status      Show container status
+  cv novnc open        Open the local noVNC browser interface
+  cv novnc logs        Follow desktop logs
+  cv novnc password    Set the VNC password without echoing it
+  cv novnc shell       Open a shell inside the running desktop
+  cv novnc config      Show Compose config and redacted local settings
+
+The lab is separate from Collector's Vault. Starting it is explicit.
+Default network binding is localhost only. Do not expose port 6080 publicly.
+EOF
+}
+
+command_name="${1:-help}"
+if [[ "$command_name" == "-h" || "$command_name" == "--help" || "$command_name" == "help" ]]; then
+  usage
+  exit 0
+fi
+shift || true
+
+if [[ ! -d "$LAB_DIR" || ! -f "$LAB_DIR/compose.yaml" ]]; then
+  printf 'ERROR: noVNC lab not found at %s\n' "$LAB_DIR" >&2
+  printf 'Set CV_NOVNC_LAB_DIR if the project is stored elsewhere.\n' >&2
+  exit 1
+fi
+cd "$LAB_DIR"
+
+require_docker() {
+  command -v docker >/dev/null 2>&1 || { echo "ERROR: Docker CLI is unavailable." >&2; exit 1; }
+  docker info >/dev/null 2>&1 || { echo "ERROR: Docker engine is not running." >&2; exit 1; }
+}
+
+case "$command_name" in
+  start) require_docker; exec ./scripts/start.sh ;;
+  stop) require_docker; exec ./scripts/stop.sh ;;
+  restart)
+    require_docker
+    if [[ -z "$(docker compose ps -q desktop)" ]]; then
+      echo "The desktop container does not exist. Run 'cv novnc start' first." >&2
+      exit 1
+    fi
+    exec docker compose restart desktop
+    ;;
+  status) require_docker; exec ./scripts/status.sh ;;
+  open)
+    port="$(python3 -c 'from pathlib import Path; print(next((line.split("=",1)[1].strip() for line in Path(".env").read_text().splitlines() if line.startswith("NOVNC_PORT=")), "6080"))')"
+    if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || (( port < 1 || port > 65535 )); then
+      echo "ERROR: NOVNC_PORT in .env is not a valid TCP port." >&2
+      exit 1
+    fi
+    exec open "http://localhost:$port/vnc.html"
+    ;;
+  logs) require_docker; exec ./scripts/logs.sh ;;
+  password)
+    exec python3 - "$LAB_DIR/.env" "$LAB_DIR/.env.example" <<'PY'
+from getpass import getpass
+from pathlib import Path
+import os
+import re
+import shutil
+import tempfile
+import sys
+
+env_path = Path(sys.argv[1])
+example_path = Path(sys.argv[2])
+if not env_path.exists():
+    if not example_path.is_file():
+        raise SystemExit("ERROR: .env.example is missing.")
+    shutil.copy2(example_path, env_path)
+
+password = getpass("New VNC password (8–64 letters, digits, _ or -): ")
+confirmation = getpass("Confirm VNC password: ")
+if password != confirmation:
+    raise SystemExit("ERROR: passwords do not match.")
+if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", password):
+    raise SystemExit("ERROR: use 8–64 letters, digits, underscore, or hyphen.")
+
+lines = env_path.read_text().splitlines()
+output = []
+found = False
+for line in lines:
+    if re.match(r"^\s*VNC_PASSWORD\s*=", line):
+        if not found:
+            output.append("VNC_PASSWORD=" + password)
+            found = True
+    else:
+        output.append(line)
+if not found:
+    output.append("VNC_PASSWORD=" + password)
+
+fd, temporary = tempfile.mkstemp(prefix=".env.", dir=env_path.parent)
+try:
+    with os.fdopen(fd, "w") as stream:
+        stream.write("\n".join(output) + "\n")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, env_path)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+
+print("VNC password updated; .env permissions set to 600.")
+print("Classic VNC authentication uses only the first 8 characters.")
+print("Run 'cv novnc start' to recreate the container and apply it.")
+PY
+    ;;
+  shell) require_docker; exec docker compose exec desktop sh ;;
+  config)
+    echo "noVNC lab: $LAB_DIR"
+    echo
+    echo "Compose definition:"
+    cat compose.yaml
+    echo
+    if [[ -f .env ]]; then
+      echo "Local settings (.env; VNC_PASSWORD redacted):"
+      sed -E 's/^(VNC_PASSWORD)=.*/\1=[REDACTED]/' .env
+    else
+      echo "No .env file. 'cv novnc start' creates it from .env.example."
+    fi
+    ;;
+  *)
+    printf 'Unknown noVNC command: %s\n\n' "$command_name" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

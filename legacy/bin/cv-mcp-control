@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+BIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+START="$BIN_DIR/cv-mcp"
+STOP="$BIN_DIR/cv-mcp-stop"
+
+usage() {
+  cat <<'HELP'
+CV Toolbox - MCP management
+
+Usage:
+  cv mcp start
+  cv mcp stop
+  cv mcp status
+  cv mcp restart
+
+Commands:
+  start    Launch MCP server, tunnel, and live log tabs
+  stop     Stop the existing MCP server and tunnel
+  status   Show whether the server and tunnel are running
+  restart  Stop the existing services and launch them again
+HELP
+}
+
+process_status() {
+  local label="$1"
+  local pattern="$2"
+  local pids
+
+  pids="$(pgrep -f "$pattern" || true)"
+
+  if [[ -n "$pids" ]]; then
+    printf '  [RUNNING] %-12s PID(s): %s\n' "$label" \
+      "$(printf '%s' "$pids" | tr '\n' ' ')"
+  else
+    printf '  [STOPPED] %s\n' "$label"
+  fi
+}
+
+status() {
+  echo
+  echo "MCP SERVICE STATUS"
+  echo "────────────────────────────────────"
+
+  process_status "MCP server" \
+    '[n]ode .*chatgpt-mac-terminal-mcp/dist/server.js'
+
+  process_status "Tunnel" \
+    '[t]unnel-client run --profile collectors-vault-mac'
+
+  echo
+  echo "The live log viewer runs in its own Terminal tab."
+}
+
+command="${1:-help}"
+
+case "$command" in
+  start)
+    [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+    echo "Starting MCP server, tunnel, and log viewer..."
+    exec bash "$START"
+    ;;
+
+  stop)
+    [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+    echo "Stopping MCP services..."
+    exec bash "$STOP"
+    ;;
+
+  status)
+    [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+    status
+    ;;
+
+  restart)
+    [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+    echo "Restarting MCP services..."
+    bash "$STOP"
+    sleep 2
+    exec bash "$START"
+    ;;
+
+  -h|--help|help)
+    usage
+    ;;
+
+  *)
+    echo "Unknown MCP command: $command" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

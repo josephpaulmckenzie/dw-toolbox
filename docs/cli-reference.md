@@ -1,0 +1,602 @@
+# DW Toolbox CLI reference
+
+Complete command syntax, behavior, defaults, and safety boundaries for the TypeScript CLI. Use dw --help for the compact catalog, dw help COMMAND or dw COMMAND --help for command help.
+
+The legacy migration comparison and command-by-command verification status are documented in [legacy-parity-audit.md](legacy-parity-audit.md).
+
+## General usage
+
+```text
+dw COMMAND [ARGUMENTS]
+dw help [COMMAND]
+dw COMMAND --help
+```
+
+- Project commands resolve paths in this order: explicit path, CV_PROJECT_DIR, then the current working directory.
+- AWS region defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2 for commands that accept a region.
+- AWS inspection commands are read-only. aws-dynamodb-backup creates a billable backup only after exact interactive confirmation. deploy delegates to the guarded deployment container.
+- sync rebases and pushes; it changes Git history and remote state.
+- Help output is descriptive, not authorization to perform an operation. No AWS resource is created or modified by help commands.
+
+## Commands
+
+### status
+
+```text
+Usage: dw status [PROJECT_PATH]
+
+Shows the selected repository branch, HEAD commit, working-tree changes, recent commits, Node/npm versions, and package scripts.
+
+PROJECT_PATH defaults to CV_PROJECT_DIR, then the current directory.
+
+Example: dw status ~/Documents/Code/collectors-vault
+```
+
+### snapshot
+
+```text
+Usage: dw snapshot [PROJECT_PATH]
+
+Writes a timestamped local diagnostic snapshot with repository, runtime, package-script, and disk information.
+
+Review the generated report before sharing it because it contains local environment details.
+```
+
+### doctor
+
+```text
+Usage: dw doctor [PROJECT_PATH]
+
+Checks the local development environment and project prerequisites, including Node, npm, Git, Docker/Colima, AWS CLI, SAM, Python, Playwright, and toolkit container availability. It also reports source/encrypted backup destinations, age/GPG availability, and Time Machine destination status.
+
+This is diagnostic; it does not install missing tools, create backup destinations, or modify cloud resources.
+```
+
+### test
+
+```text
+Usage: dw test [PROJECT_PATH]
+
+Runs the project validation sequence configured by the toolkit. It may install locked dependencies if the project dependency directory is missing.
+```
+
+### preflight
+
+```text
+Usage: dw preflight [PROJECT_PATH]
+
+Checks repository cleanliness, required project files and scripts, Node version pinning, and Git whitespace before release work.
+```
+
+### release-check
+
+```text
+Usage: dw release-check [PROJECT_PATH]
+
+Fetches origin refs and reviews the current branch against origin/main. It does not merge, push, tag, or deploy.
+```
+
+### sync
+
+```text
+Usage: dw sync [PROJECT_PATH]
+
+Fetches origin, rebases the current branch onto origin/main, runs cc-update, and pushes. Requires a clean working tree and a valid origin remote.
+
+WARNING: This changes Git history and pushes to the remote. Inspect status and release-check first.
+```
+
+### verify
+
+```text
+Usage: dw verify [PROJECT_PATH] [OPTIONS]
+Runs the pinned Linux verification workflow using the configured Colima/Docker environment.
+PROJECT_PATH or --repo PATH / -C PATH selects the repository. --browser all|chromium|webkit selects E2E browser coverage (default: all).
+--skip-check skips the project check command; --skip-build skips the build; --skip-e2e skips browser tests.
+--staging-smoke runs the staging smoke path and requires STAGING_BASE_URL to be a valid HTTPS URL without embedded credentials.
+--set-project PATH validates and saves the default project directory under the user config directory, then exits without running verification.
+Default run performs check, build, and E2E. Do not use skip flags to claim full verification.
+```
+
+### deploy
+
+```text
+Usage: dw deploy [cv-deploy options]
+
+Forwards arguments to cv-deploy inside the configured CV Toolkit container (default: cv-toolkit-deploy). The container performs branch validation, CloudFormation review, exact change-set approval, execution, and health checks.
+
+Examples: dw deploy --help | dw deploy --resume CHANGE_SET_NAME
+
+This command can initiate a cloud deployment only through the guarded container workflow.
+```
+
+### git-check
+
+```text
+Usage: dw git-check [PROJECT_PATH]
+
+Reports branch and working-tree state, tracked diff summaries, whitespace errors, and untracked non-ignored files. Read-only.
+```
+
+### git-recovery
+
+```text
+Usage: dw git-recovery [PROJECT_PATH]
+
+Inspects local branches, stashes, reflog entries, and unreachable commits to help recover Git work. Does not reset, prune, or update refs.
+```
+
+### config-check
+
+```text
+Usage: dw config-check [PROJECT_PATH]
+
+Parses JSON configuration files while excluding dependency and build-output directories. Does not rewrite files.
+```
+
+### vault-integrity
+
+```text
+Usage: dw vault-integrity [PROJECT_PATH]
+
+Checks expected repository files, candidate data directories and sizes, package scripts, and secret-like tracked filenames. It reports names only, not secret values.
+```
+
+### aws-whoami
+
+```text
+Usage: dw aws-whoami
+
+Displays the active AWS profile, configured region, caller identity, and effective credential-provider configuration.
+
+Read-only; does not print access-key or secret-key values.
+```
+
+### aws-audit
+
+```text
+Usage: dw aws-audit [REGION]
+
+Lists caller identity, selected CloudFormation stacks, up to 50 Lambda functions, and S3 bucket names.
+
+REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. S3 bucket listing is account-wide. Read-only.
+```
+
+### aws-stack
+
+```text
+Usage: dw aws-stack STACK_NAME [REGION]
+
+Describes one CloudFormation stack, including status, reason, outputs, parameters, and up to 25 recent events.
+
+REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Read-only; does not execute change sets.
+```
+
+### aws-lambda
+
+```text
+Usage: dw aws-lambda FUNCTION_NAME [REGION]
+
+Displays Lambda runtime, handler, role, timeout, memory, state, update status, modification time, and environment variable names only.
+
+Also lists up to five recent CloudWatch log-stream metadata entries when permitted. Log contents and environment values are not retrieved.
+```
+
+### aws-api
+
+```text
+Usage: dw aws-api HTTPS_URL
+
+Makes a bounded HTTPS request (20-second timeout), follows HTTPS-only redirects, and reports HTTP status, elapsed time, and effective URL.
+
+Rejects non-HTTPS URLs and URLs containing embedded credentials.
+```
+
+### aws-iam
+
+```text
+Usage: dw aws-iam
+
+Inspects caller identity, IAM account summary, up to 100 role names, and up to 100 locally managed policy metadata records.
+
+Does not retrieve policy documents, credentials, access keys, or modify IAM.
+```
+
+### aws-cost
+
+```text
+Usage: dw aws-cost [DAYS]
+
+Queries AWS Cost Explorer for monthly unblended service costs over the preceding lookback window.
+
+DAYS defaults to 30 and must be an integer from 1 through 90. Cost Explorer data may lag. Read-only billing query.
+```
+
+### aws-backup-inventory
+
+```text
+Usage: dw aws-backup-inventory [REGION]
+
+Inspects S3 bucket versioning and lifecycle metadata, then checks DynamoDB point-in-time recovery status for tables in the selected region.
+
+REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Does not change backup settings.
+```
+
+### aws-changeset
+
+```text
+Usage: dw aws-changeset CHANGE_SET_NAME [REGION]
+
+Describes a CloudFormation change set and reports proposed actions, resource types, replacement indicators, and execution status.
+
+REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Never executes or approves the change set.
+```
+
+### aws-recovery-inventory
+
+```text
+Usage: dw aws-recovery-inventory [REGION]
+
+Inspects DynamoDB point-in-time recovery windows, AWS Backup vault recovery points, and S3 bucket versioning.
+
+REGION defaults to AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Read-only inventory.
+```
+
+### aws-dynamodb-backup
+
+```text
+Usage: dw aws-dynamodb-backup TABLE_NAME [REGION]
+
+Creates an on-demand DynamoDB backup after interactive confirmation. Verify the AWS account, region, table, and potential backup cost before approving.
+```
+
+### disk
+
+```text
+Usage: dw disk
+
+Reports filesystem capacity and selected local cache-directory sizes to help identify storage pressure.
+
+Read-only; does not delete or modify files.
+```
+
+### large-files
+
+```text
+Usage: dw large-files [ROOT_DIRECTORY]
+
+Finds regular files larger than 100 MB below ROOT_DIRECTORY and reports sizes for up to 30 matches.
+
+ROOT_DIRECTORY defaults to the user home directory. Read-only.
+```
+
+### network
+
+```text
+Usage: dw network
+
+Runs local DNS and network connectivity diagnostics and prints relevant macOS network configuration.
+
+Diagnostic only; it does not change network settings.
+```
+
+### docker
+
+```text
+Usage: dw docker
+
+Reports Docker client/server versions, active context, engine platform/resources, Colima status when present, containers, and images.
+
+Read-only. Does not start, stop, build, pull, or remove containers or images.
+```
+
+### novnc
+
+```text
+Usage: dw novnc {start|stop|restart|status|open|logs|config|password|shell}
+start creates/starts the local noVNC lab; stop stops it; restart restarts the desktop container.
+status reports container state; logs shows container logs; open launches the local VNC browser page.
+config displays compose settings and .env variable names with values redacted.
+password securely prompts for a new VNC password and writes the local .env with restrictive permissions.
+shell opens an interactive shell in the desktop container. Lifecycle/password/shell actions change local state.
+```
+
+### mcp
+
+```text
+Usage: dw mcp {start|stop|status|restart}
+status checks MCP server and tunnel processes without changing them.
+start launches the MCP server, tunnel, and live log Terminal tabs; stop terminates the server and tunnel; restart performs stop then start.
+Uses the installed ~/bin/cv-mcp and ~/bin/cv-mcp-stop helper scripts.
+```
+
+### mac-backup
+
+```text
+Usage: dw mac-backup
+
+Inspects macOS Time Machine backup status, configured destinations, and available backup information.
+
+Read-only; does not start, stop, or delete backups.
+```
+
+### mac-startup
+
+```text
+Usage: dw mac-startup
+
+Inventories macOS login items and LaunchAgents relevant to startup behavior.
+
+Read-only; does not enable, disable, load, unload, or remove startup items.
+```
+
+### pi-health
+
+```text
+Usage: dw pi-health USER@HOST
+
+Connects over SSH in batch mode with an eight-second connection timeout and reports OS, uptime/load, disk, memory, Motion service/journal, Tailscale status, and camera device nodes.
+
+Requires SSH access and configured key-based authentication. Inspection only; does not restart services or change the Pi.
+```
+
+### backup
+
+```text
+Usage: dw backup [PROJECT_PATH]
+
+Creates a timestamped source archive for the selected project, excluding dependency/build/cache directories and common credential files.
+
+PROJECT_PATH defaults to CV_PROJECT_DIR, then the current directory. Protect the resulting archive as project data.
+```
+
+### backup-verify
+
+```text
+Usage: dw backup-verify ARCHIVE.tar.gz
+
+Checks that the source archive is readable and validates its checksum sidecar when present.
+
+Read-only verification; does not extract or overwrite files.
+```
+
+### cleanup-preview
+
+```text
+Usage: dw cleanup-preview [PROJECT_PATH]
+
+Previews only the allowlisted Python cache directories eligible for cleanup. Removes nothing.
+```
+
+### cleanup-safe
+
+```text
+Usage: dw cleanup-safe [PROJECT_PATH] [--yes]
+
+Removes only allowlisted __pycache__, .pytest_cache, and .mypy_cache directories. Without --yes, asks for confirmation. Never targets project data, uploads, .tmp, node_modules, or dist.
+```
+
+### recovery-plan
+
+```text
+Usage: dw recovery-plan [PROJECT_PATH]
+
+Writes a private recovery-readiness report covering local project/Git state and available recovery context.
+
+Does not read .env contents, secret values, catalog records, or database items. Does not create backups or modify cloud resources.
+```
+
+### data-backup
+
+```text
+Usage: dw data-backup SOURCE_DIRECTORY [--output DIRECTORY] [--recipient AGE_RECIPIENT | --gpg]
+
+Creates an encrypted archive using age or GPG. Exactly one encryption mode is required. The destination must be outside the source directory.
+
+Example: dw data-backup ./data --recipient age1... --output ~/Backups
+```
+
+### data-verify
+
+```text
+Usage: dw data-verify ENCRYPTED_ARCHIVE.age|.gpg
+
+Checks an adjacent checksum when present, tests decryption, and validates tar readability. Does not restore data.
+```
+
+### data-restore-drill
+
+```text
+Usage: dw data-restore-drill ENCRYPTED_ARCHIVE.age|.gpg
+
+Decrypts and extracts an archive into a new isolated directory under ~/Restore-Drills. Rejects unsafe archive paths and does not overwrite the live project.
+```
+
+### node-audit
+
+```text
+Usage: dw node-audit [PROJECT_PATH]
+
+Reports Node.js/npm versions, installed top-level dependency health, and the production dependency audit.
+
+Runs npm ls and npm audit --omit=dev. Does not update dependencies or rewrite lockfiles.
+```
+
+### playwright
+
+```text
+Usage: dw playwright [PROJECT_PATH]
+
+Inspects Python and Playwright availability and reports project E2E runner usage when present.
+
+Diagnostic only; does not install browsers, packages, or system dependencies.
+```
+
+### report-json
+
+```text
+Usage: dw report-json [PROJECT_PATH]
+
+Writes a private JSON diagnostic report with selected local environment, runtime, Git, and project metadata.
+
+Review the report before sharing. It is not a database backup and does not include secret values.
+```
+
+### self-test
+
+```text
+Usage: dw self-test
+
+In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 53 command help routes without requiring source or test files.
+
+The separate integration-test and hardening-test commands require a source checkout; packaged installs report this clearly because test files are excluded.
+```
+
+### integration-test
+
+```text
+Usage: dw integration-test
+
+Runs the focused mocked command integration test file through Vitest. Requires a DW Toolbox source checkout; packaged installs exclude test files and return a clear source-checkout-required message. No live service or cloud integration is invoked.
+```
+
+### hardening-test
+
+```text
+Usage: dw hardening-test
+
+Runs the focused archive, URL, credential-redaction, and other hardening test file through Vitest.
+
+Requires a DW Toolbox source checkout; packaged installs exclude test files and return a clear source-checkout-required message. No live service or cloud integration is invoked.
+```
+
+### integration-audit
+
+```text
+Usage: dw integration-audit [--require-docker] [--require-aws] [--restore-archive FILE]
+Runs local checks, MCP process status, a live tunnel health/control-plane poll, Docker/Colima and AWS identity diagnostics, and an optional isolated encrypted-backup restore drill.
+No services are started/stopped; no cloud resources, Git state, or deployments are changed.
+```
+
+### dalek
+
+```text
+Usage: dw dalek scan [--quiet]
+       dw dalek exterminate [--screenshots] [--downloads] [--duplicates] [--caches] [--yes] [--quiet]
+
+Dalek is the DW Toolbox cleanup command. Daleks exterminate junk.
+
+scan is a read-only report: Desktop screenshots, old Downloads
+installers/archives (older than 7 days), duplicate files (newest copy
+kept), cache sizes, Trash size, large files, and total reclaimable
+space. It deletes nothing.
+
+exterminate moves selected junk to the macOS Trash, never permanent
+delete. It is a dry run by default and prints every path; --yes
+actually trashes. With no category flags, all categories are selected.
+
+Safety: never touches ~/Documents/Code, ~/Documents/Archive, or the
+photo library. The Dalek portrait shows in help only (dw dalek
+--help); scan/exterminate run without art. --quiet / --no-animation
+are still accepted. Alias: dw daleks.
+```
+
+### angel
+
+```text
+Usage: dw angel snapshot [PATH] [--quiet]
+       dw angel list [--quiet]
+       dw angel verify [NAME]
+       dw angel restore [NAME]
+
+Weeping Angels — backup snapshots. Don't blink.
+
+snapshot creates a timestamped tar.gz of PATH (default
+~/Documents/Code) into ~/Documents/Archive/angel-snapshots/, with a
+manifest recording file count, bytes, and sha256. Excludes
+node_modules, dist, .next, coverage, and .cache; keeps Git history.
+
+list shows snapshots newest first. verify checks the latest or named
+snapshot checksum and archive readability. restore is dry-run only:
+it prints the exact extract command into a new folder and never
+overwrites anything itself.
+```
+
+### whisper
+
+```text
+Usage: dw whisper scan [PATH] [--quiet]
+
+Whisper Men — secret scanner. They whisper your secrets back.
+
+Scans PATH (default current directory) for leaked Telegram bot
+tokens, AWS keys, GitHub/Slack/OpenAI-style tokens, private key
+headers, and generic token/password assignments.
+
+Reports file:line and secret type only — secret values are never
+printed. Skips node_modules, .git, dist, and basic .gitignore
+entries. Exits nonzero when findings exist. The Whisper Man portrait
+shows in help only (dw whisper --help); scans run without art.
+--quiet / --no-animation are still accepted.
+Aliases: dw whisperman, dw whispermen.
+```
+
+### tardis
+
+```text
+Usage: dw tardis [--no-sound] [--no-animation] [--quiet]
+       dw tardis back [NAME]
+
+The TARDIS — materialize the whole Cyberman setup.
+
+dw tardis materializes: the police box fades in with a synthesized
+wheeze-and-groan (generated in code, no recorded audio), then a status
+board checks Command Center and the CybermanMac agent on this Mac, the
+Moto G CybermanWatch phone API, and the iPhone 7 CybermanServer.
+Read-only reachability checks with short timeouts; devices that do not
+answer are reported with a hint, never fatal. Lights are checked in the
+Command Center dashboard — no authenticated calls, no tokens.
+
+--no-sound skips the sound, --no-animation skips the animation, --quiet
+does both. Non-TTY output is always quiet.
+
+dw tardis back [NAME] is time travel: it lists Weeping Angel snapshots
+and prints dry-run restore instructions for the latest (or named)
+snapshot. It never extracts or overwrites anything itself.
+
+LAN hosts default to example addresses (phone 192.168.1.80,
+server 192.168.1.82); set real addresses with
+DW_TARDIS_PHONE_HOST / DW_TARDIS_SERVER_HOST.
+```
+
+### cyberman
+
+```text
+Usage: dw cyberman [status] [--no-animation] [--quiet]
+       dw cyberman open
+       dw cyberman upgrade
+
+Cyberman — device control. You will be upgraded.
+
+dw cyberman [status] prints DELETE. DELETE. and lands a status board for the Cyberman systems: Command
+Center and CybermanMac agent on this Mac, the Moto G CybermanWatch
+phone API, and the iPhone 7 CybermanServer. Read-only reachability
+checks with short timeouts, reusing the TARDIS probes; systems that
+do not answer are reported with a hint, never fatal. No sound.
+The Cyberman portrait shows in help only (dw cyberman --help);
+status runs without art. --no-animation / --quiet are still accepted.
+
+dw cyberman open opens the Command Center dashboard
+(http://127.0.0.1:8771 by default) in the default browser and prints
+its URL; if no opener is found it just prints the URL.
+
+dw cyberman upgrade is MUTATING: it runs ~/bin/cc-update, the Command
+Center updater, streaming its output and propagating its exit code.
+If cc-update is not installed it says so and does nothing.
+
+LAN hosts default to example addresses (phone 192.168.1.80,
+server 192.168.1.82), reuse the DW_TARDIS_* env vars, and accept
+DW_CYBERMAN_* as a fallback. Alias: dw cybermen. Roster aliases
+(daleks, angels, whisperman, whispermen, cybermen) route to the
+canonical commands and do not inflate the command count.
+```

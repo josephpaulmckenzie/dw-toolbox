@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+PROJECT="${1:-$PWD}"
+PROJECT="${PROJECT/#\~/$HOME}"
+if [[ ! -d "$PROJECT" ]]; then
+  printf 'Project directory not found: %s\n' "$PROJECT" >&2
+  exit 2
+fi
+PROJECT="$(cd "$PROJECT" && pwd)"
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  RESET=$'\033[0m'; BOLD=$'\033[1m'; DIM=$'\033[2m'
+  GREEN=$'\033[32m'; YELLOW=$'\033[33m'; RED=$'\033[31m'; CYAN=$'\033[36m'; BLUE=$'\033[34m'
+else
+  RESET=''; BOLD=''; DIM=''; GREEN=''; YELLOW=''; RED=''; CYAN=''; BLUE=''
+fi
+
+run_mission() {
+  local path="$1"
+  if command -v cv-mission >/dev/null 2>&1; then
+    cv-mission "$path"
+  else
+    printf '%sMission tool unavailable. Install cv-mission first.%s\n' "$YELLOW" "$RESET"
+  fi
+}
+
+project_name="$(basename "$PROJECT")"
+branch="(not a git repo)"
+dirty="unknown"
+ahead_behind="unknown"
+latest="unknown"
+if git -C "$PROJECT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  branch="$(git -C "$PROJECT" branch --show-current)"
+  [[ -z "$branch" ]] && branch="detached HEAD"
+  dirty="$(git -C "$PROJECT" status --porcelain | wc -l | tr -d ' ')"
+  latest="$(git -C "$PROJECT" log -1 --format='%h %s' 2>/dev/null || echo 'unavailable')"
+  upstream="$(git -C "$PROJECT" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+  if [[ -n "$upstream" ]]; then
+    counts="$(git -C "$PROJECT" rev-list --left-right --count "$upstream...HEAD" 2>/dev/null || echo '0 0')"
+    behind="$(awk '{print $1}' <<< "$counts")"
+    ahead="$(awk '{print $2}' <<< "$counts")"
+    ahead_behind="$ahead ahead / $behind behind"
+  else
+    ahead_behind="no upstream"
+  fi
+fi
+
+node_version="$(node --version 2>/dev/null || echo 'not installed')"
+npm_version="$(npm --version 2>/dev/null || echo 'not installed')"
+node_pin="not set"
+[[ -f "$PROJECT/.nvmrc" ]] && node_pin="$(tr -d '\r\n' < "$PROJECT/.nvmrc")"
+deps="missing"
+[[ -d "$PROJECT/node_modules" ]] && deps="installed"
+
+next_action="Review project and choose next task"
+if [[ "$dirty" =~ ^[0-9]+$ ]] && (( dirty > 0 )); then
+  next_action="Review working-tree changes; run tests before committing"
+elif [[ "$ahead_behind" == *"behind"* && "$ahead_behind" != "0 ahead / 0 behind" ]] && [[ "$ahead_behind" =~ ([0-9]+)\ behind ]]; then
+  if (( BASH_REMATCH[1] > 0 )); then next_action="Update branch from upstream"; fi
+elif [[ "$ahead_behind" =~ ([0-9]+)\ ahead ]]; then
+  if (( BASH_REMATCH[1] > 0 )); then next_action="Push your branch and check CI"; fi
+elif [[ "$branch" != "main" && "$branch" != "master" ]]; then
+  next_action="Check PR and CI status"
+else
+  next_action="Create a feature branch for the next task"
+fi
+
+while true; do
+  clear 2>/dev/null || true
+  printf '%s╭──────────────────────────────────────────────────────────────────────╮%s\n' "$CYAN" "$RESET"
+  printf '%s│                    CV DEVELOPMENT COCKPIT                           │%s\n' "$BOLD" "$RESET"
+  printf '%s╰──────────────────────────────────────────────────────────────────────╯%s\n' "$CYAN" "$RESET"
+  printf '\n%sPROJECT%s\n' "$BOLD$BLUE" "$RESET"
+  printf '  %-15s %s\n' "Name:" "$project_name"
+  printf '  %-15s %s\n' "Path:" "$PROJECT"
+  printf '  %-15s %s\n' "Branch:" "$branch"
+  printf '  %-15s %s\n' "Git:" "$dirty changed · $ahead_behind"
+  printf '  %-15s %s\n' "Latest:" "$latest"
+  printf '\n%sTOOLCHAIN%s\n' "$BOLD$BLUE" "$RESET"
+  printf '  %-15s %s (pin: %s)\n' "Node:" "$node_version" "$node_pin"
+  printf '  %-15s %s\n' "npm:" "$npm_version"
+  printf '  %-15s %s\n' "Dependencies:" "$deps"
+  printf '\n%sMISSION RECOMMENDATION%s\n' "$BOLD$BLUE" "$RESET"
+  printf '  %s→%s %s\n' "$BOLD$CYAN" "$RESET" "$next_action"
+  printf '\n%sQUICK ACTIONS%s\n' "$BOLD$BLUE" "$RESET"
+  printf '  %s[1]%s Git status      %s[2]%s Run tests\n' "$GREEN" "$RESET" "$GREEN" "$RESET"
+  printf '  %s[3]%s CV preflight    %s[4]%s Open project\n' "$GREEN" "$RESET" "$GREEN" "$RESET"
+  printf '  %s[5]%s Full mission briefing\n' "$GREEN" "$RESET"
+  printf '  %s[r]%s Refresh         %s[q]%s Quit\n' "$GREEN" "$RESET" "$GREEN" "$RESET"
+  printf '\nSelect action: '
+  IFS= read -r choice || exit 0
+  case "$choice" in
+    1)
+      git -C "$PROJECT" status --short --branch 2>/dev/null || echo "Not a Git repository"
+      read -r -p "Press Enter to return..." _
+      ;;
+    2)
+      if [[ -f "$PROJECT/package.json" ]]; then
+        cd "$PROJECT"
+        if [[ -x "$PROJECT/node_modules/.bin/vitest" ]]; then
+          npm test
+        elif npm run | grep -qE '(^|[[:space:]])test([[:space:]]|$)'; then
+          npm test
+        else
+          echo "No test script detected."
+        fi
+      else
+        echo "No package.json in project."
+      fi
+      read -r -p "Press Enter to return..." _
+      ;;
+    3)
+      if command -v cv >/dev/null 2>&1; then
+        cv preflight "$PROJECT"
+      else
+        echo "cv command not found."
+      fi
+      read -r -p "Press Enter to return..." _
+      ;;
+    4)
+      if command -v open >/dev/null 2>&1; then open "$PROJECT"
+      else echo "macOS 'open' command unavailable."; fi
+      ;;
+    5)
+      run_mission "$PROJECT"
+      read -r -p "Press Enter to return..." _
+      ;;
+    r|R) ;;
+    q|Q) exit 0 ;;
+    *) echo "Invalid option."; sleep 1 ;;
+  esac
+done

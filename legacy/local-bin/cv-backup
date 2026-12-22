@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+stamp="$(date '+%Y%m%d-%H%M%S')"
+dest="${CV_BACKUP_DIR:-$HOME/Backups/collectors-vault}"
+mkdir -p "$dest"
+dest="$(cd "$dest" && pwd -P)"
+case "$dest/" in
+  "$repo/"*) cv_err "Backup destination must be outside the repository to prevent self-inclusion: $dest"; exit 2 ;;
+esac
+name="$(basename "$repo")-$stamp.tar.gz"
+archive="$dest/$name"
+parent="$(dirname "$repo")"
+base="$(basename "$repo")"
+[[ ! -e "$archive" && ! -e "$archive.sha256" ]] || { cv_err "Backup target already exists: $archive"; exit 2; }
+cv_info "Creating source backup"
+echo "Source: $repo"
+echo "Destination: $archive"
+echo "Included: files physically present in the project directory, subject to the exclusions below. Git ignore rules are not used."
+echo "Excluded: .git, dependencies, virtualenvs, caches, build output, .env files, common private-key files, and common root-level local data folders."
+cv_confirm "Create this archive?" || { echo "Cancelled."; exit 0; }
+tar -czf "$archive" -C "$parent" \
+  --exclude="$base/.git" --exclude="$base/node_modules" \
+  --exclude="$base/.venv*" --exclude="$base/venv" \
+  --exclude="$base/.pytest_cache" --exclude="$base/__pycache__" \
+  --exclude="$base/dist" --exclude="$base/coverage" \
+  --exclude="$base/.env" --exclude="$base/.env.*" --exclude="$base/.npmrc" \
+  --exclude="$base/.pypirc" --exclude="$base/uploads" --exclude="$base/data" \
+  --exclude="$base/catalog" --exclude="$base/.data" --exclude="$base/.tmp" \
+  --exclude='*/.env' --exclude='*/.env.*' --exclude='*/.npmrc' --exclude='*/.pypirc' \
+  --exclude='*.pem' --exclude='*.key' --exclude='*.p12' --exclude='*.pfx' --exclude='*.secret*' \
+  "$base"
+(
+  cd "$dest"
+  shasum -a 256 "$name" > "$name.sha256"
+)
+cat "$archive.sha256"
+echo "Backup created. This is a source backup, not a database/data backup."

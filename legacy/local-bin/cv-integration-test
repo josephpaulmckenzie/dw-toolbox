@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+# Safe, isolated regression tests for Collector's Vault Operations Toolkit.
+# All external services are mocked. No AWS, Docker daemon, SSH host, or real backup is used.
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/cv-integration-tests.XXXXXX")"
+PASS=0
+FAIL=0
+SKIP=0
+CURRENT_TEST=""
+
+cleanup() { rm -rf -- "$TMP_ROOT"; }
+trap cleanup EXIT INT TERM
+
+pass() { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$CURRENT_TEST"; }
+fail() { FAIL=$((FAIL + 1)); printf '[FAIL] %s\n' "$CURRENT_TEST" >&2; [[ -z "${1:-}" ]] || printf '       %s\n' "$1" >&2; }
+run_test() {
+  CURRENT_TEST="$1"
+  shift
+  if "$@"; then pass; else fail "exit status $?"; fi
+}
+assert_file_absent() { [[ ! -e "$1" ]]; }
+assert_contains() { grep -Fq -- "$2" "$1"; }
+assert_not_contains() { ! grep -Fq -- "$2" "$1"; }
+
+MOCK_BIN="$TMP_ROOT/mock-bin"
+mkdir -p "$MOCK_BIN"
+MOCK_LOG="$TMP_ROOT/external-command.log"
+: > "$MOCK_LOG"
+
+cat > "$MOCK_BIN/aws" <<'MOCK_AWS'
+#!/usr/bin/env bash
+printf 'aws %s\n' "$*" >> "$MOCK_LOG"
+case "$*" in
+  *"get-caller-identity"*) printf '123456789012\n' ;;
+  *"describe-table"*) printf 'arn:aws:dynamodb:us-east-2:123456789012:table/test-table\n' ;;
+  *"describe-change-set"*) printf '{"Status":"CREATE_COMPLETE"}\n' ;;
+  *"create-backup"*) printf 'UNEXPECTED_CREATE_BACKUP\n' >> "$MOCK_LOG" ;;
+  *) printf '{}\n' ;;
+esac
+MOCK_AWS
+
+cat > "$MOCK_BIN/docker" <<'MOCK_DOCKER'
+#!/usr/bin/env bash
+printf 'docker %s\n' "$*" >> "$MOCK_LOG"
+case "$*" in
+  info*) exit 0 ;;
+  "container inspect"*) exit 1 ;;
+  "inspect "*) printf 'exited\n'; exit 0 ;;
+  *) exit 0 ;;
+esac
+MOCK_DOCKER
+
+cat > "$MOCK_BIN/curl" <<'MOCK_CURL'
+#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >> "$MOCK_LOG"
+exit 99
+MOCK_CURL
+
+cat > "$MOCK_BIN/open" <<'MOCK_OPEN'
+#!/usr/bin/env bash
+printf 'open %s\n' "$*" >> "$MOCK_LOG"
+exit 0
+MOCK_OPEN
+
+cat > "$MOCK_BIN/age" <<'MOCK_AGE'
+#!/usr/bin/env bash
+out=""
+while (($#)); do
+  case "$1" in
+    --output) out="$2"; shift 2 ;;
+    --decrypt) shift ;;
+    --recipient) shift 2 ;;
+    *) input="$1"; shift ;;
+  esac
+done
+if [[ -n "${CV_TEST_DECRYPTED_TAR:-}" ]]; then cp "$CV_TEST_DECRYPTED_TAR" "$out"; else cat > "$out"; fi
+MOCK_AGE
+
+chmod +x "$MOCK_BIN"/*
+export MOCK_LOG
+export PATH="$MOCK_BIN:$PATH"
+
+# Resolve helpers relative to this installed directory. The installer places
+# every bin/* helper beside cv-integration-test.
+helper() { printf '%s/%s' "$SCRIPT_DIR" "$1"; }
+
+# 1. Reject non-HTTPS API URLs before curl can run.
+test_api_rejects_http() {
+  : > "$MOCK_LOG"
+  if "$(helper cv-aws-api)" http://example.invalid/health >"$TMP_ROOT/out" 2>&1; then return 1; fi
+  assert_contains "$TMP_ROOT/out" 'Refusing non-HTTPS URL'
+  assert_not_contains "$MOCK_LOG" 'curl '
+}
+run_test 'AWS API refuses HTTP and never invokes curl' test_api_rejects_http
+
+# 2. Reject invalid Cost Explorer windows before AWS CLI invocation.
+test_cost_rejects_invalid_ranges() {
+  : > "$MOCK_LOG"
+  local bad
+  for bad in 0 91 abc -1; do
+    if "$(helper cv-aws-cost)" "$bad" >/dev/null 2>&1; then return 1; fi
+  done
+  [[ ! -s "$MOCK_LOG" ]]
+}
+run_test 'Cost Explorer rejects invalid day ranges without AWS calls' test_cost_rejects_invalid_ranges
+
+# 3. Required arguments are validated before invoking AWS.
+test_aws_required_arguments() {
+  : > "$MOCK_LOG"
+  local script
+  for script in cv-aws-stack cv-aws-lambda cv-aws-changeset cv-aws-dynamodb-backup; do
+    if "$(helper "$script")" >/dev/null 2>&1; then return 1; fi
+  done
+  [[ ! -s "$MOCK_LOG" ]]
+}
+run_test 'AWS inspection and backup commands require resource identifiers' test_aws_required_arguments
+
+# 4. Change-set inspection calls describe only; it must never execute a change set.
+test_changeset_is_read_only() {
+  : > "$MOCK_LOG"
+  "$(helper cv-aws-changeset)" test-change-set us-east-2 >/dev/null
+  assert_contains "$MOCK_LOG" 'describe-change-set'
+  assert_not_contains "$MOCK_LOG" 'execute-change-set'
+}
+run_test 'CloudFormation change-set inspection never executes a change set' test_changeset_is_read_only
+
+# 5. A noninteractive DynamoDB backup must not call create-backup.
+test_dynamodb_backup_requires_tty_confirmation() {
+  : > "$MOCK_LOG"
+  "$(helper cv-aws-dynamodb-backup)" test-table us-east-2 </dev/null >"$TMP_ROOT/out" 2>&1
+  assert_contains "$MOCK_LOG" 'get-caller-identity'
+  assert_contains "$MOCK_LOG" 'describe-table'
+  assert_not_contains "$MOCK_LOG" 'create-backup'
+  assert_contains "$TMP_ROOT/out" 'Cancelled.'
+}
+run_test 'DynamoDB backup does not create a backup without interactive confirmation' test_dynamodb_backup_requires_tty_confirmation
+
+# 6. Source backup cancellation preserves source and creates no archive.
+test_source_backup_noninteractive_cancel() {
+  local repo="$TMP_ROOT/source-repo" dest="$TMP_ROOT/source-backups"
+  mkdir -p "$repo" "$dest"
+  printf 'safe\n' > "$repo/README.md"
+  printf 'do-not-include\n' > "$repo/.env"
+  CV_BACKUP_DIR="$dest" "$(helper cv-backup)" "$repo" </dev/null >"$TMP_ROOT/out" 2>&1
+  [[ -f "$repo/README.md" && -f "$repo/.env" ]]
+  [[ -z "$(find "$dest" -type f -print -quit)" ]]
+}
+run_test 'Source backup cancellation preserves files and creates no archive' test_source_backup_noninteractive_cancel
+
+# 7. Cleanup cancellation preserves all eligible cache directories.
+test_cleanup_noninteractive_cancel() {
+  local repo="$TMP_ROOT/cleanup-repo"
+  mkdir -p "$repo/tests/e2e/__pycache__" "$repo/.pytest_cache" "$repo/.mypy_cache"
+  printf 'keep\n' > "$repo/tests/e2e/__pycache__/keep.pyc"
+  printf 'keep\n' > "$repo/.pytest_cache/keep"
+  printf 'keep\n' > "$repo/.mypy_cache/keep"
+  "$(helper cv-clean-generated)" "$repo" </dev/null >"$TMP_ROOT/out" 2>&1
+  [[ -f "$repo/tests/e2e/__pycache__/keep.pyc" && -f "$repo/.pytest_cache/keep" && -f "$repo/.mypy_cache/keep" ]]
+}
+run_test 'Cleanup refuses noninteractive deletion and preserves cache contents' test_cleanup_noninteractive_cancel
+
+# 8. Cleanup preview is read-only and names only the allowed caches.
+test_cleanup_preview_read_only() {
+  local repo="$TMP_ROOT/preview-repo"
+  mkdir -p "$repo/.pytest_cache" "$repo/uploads"
+  printf 'important\n' > "$repo/uploads/keep.bin"
+  "$(helper cv-cleanup-preview)" "$repo" > "$TMP_ROOT/out"
+  assert_contains "$TMP_ROOT/out" '.pytest_cache'
+  assert_contains "$TMP_ROOT/out" 'Nothing is removed'
+  [[ -f "$repo/uploads/keep.bin" ]]
+}
+run_test 'Cleanup preview is read-only and preserves unrelated data' test_cleanup_preview_read_only
+
+# 9. Backup verification accepts a valid tar and rejects corrupt content.
+test_backup_verify_valid_and_corrupt() {
+  mkdir -p "$TMP_ROOT/archive-input"
+  printf 'payload\n' > "$TMP_ROOT/archive-input/file.txt"
+  tar -czf "$TMP_ROOT/valid.tar.gz" -C "$TMP_ROOT" archive-input
+  "$(helper cv-backup-verify)" "$TMP_ROOT/valid.tar.gz" >/dev/null
+  printf 'not a gzip archive\n' > "$TMP_ROOT/corrupt.tar.gz"
+  if "$(helper cv-backup-verify)" "$TMP_ROOT/corrupt.tar.gz" >/dev/null 2>&1; then return 1; fi
+}
+run_test 'Source archive verification accepts valid tar and rejects corruption' test_backup_verify_valid_and_corrupt
+
+# 10. Data backup requires explicit encryption and rejects output inside source.
+test_data_backup_validates_encryption_and_destination() {
+  local source="$TMP_ROOT/data-source"
+  mkdir -p "$source/outside"
+  if "$(helper cv-data-backup)" "$source" --output "$TMP_ROOT/out-no-encryption" >/dev/null 2>&1; then return 1; fi
+  if "$(helper cv-data-backup)" "$source" --recipient age1test --output "$source/outside" >/dev/null 2>&1; then return 1; fi
+  [[ -z "$(find "$source" -type f -print -quit)" ]]
+}
+run_test 'Encrypted data backup requires encryption and an external destination' test_data_backup_validates_encryption_and_destination
+
+# 11. Restore drill rejects traversal entries before creating a destination.
+test_restore_drill_rejects_path_traversal() {
+  local archive="$TMP_ROOT/malicious.age" restore_root="$TMP_ROOT/restore-root"
+  mkdir -p "$TMP_ROOT/tar-input" "$restore_root"
+  python3 - "$TMP_ROOT/malicious.tar.gz" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], 'w:gz') as tf:
+    info = tarfile.TarInfo('../outside.txt')
+    payload = b'unsafe'
+    info.size = len(payload)
+    tf.addfile(info, io.BytesIO(payload))
+PY
+  : > "$archive"
+  if CV_TEST_DECRYPTED_TAR="$TMP_ROOT/malicious.tar.gz" CV_RESTORE_DRILL_DIR="$restore_root" \
+    "$(helper cv-data-restore-drill)" "$archive" >"$TMP_ROOT/out" 2>&1; then return 1; fi
+  assert_contains "$TMP_ROOT/out" 'Unsafe archive path rejected'
+  [[ -z "$(find "$restore_root" -mindepth 1 -print -quit)" ]]
+  assert_file_absent "$TMP_ROOT/outside.txt"
+}
+run_test 'Restore drill rejects path traversal before extraction' test_restore_drill_rejects_path_traversal
+
+# 12. Unsupported encrypted archive extensions fail closed.
+test_data_verify_rejects_unknown_extension() {
+  printf 'x' > "$TMP_ROOT/backup.zip"
+  if "$(helper cv-data-verify)" "$TMP_ROOT/backup.zip" >"$TMP_ROOT/out" 2>&1; then return 1; fi
+  assert_contains "$TMP_ROOT/out" 'Expected .age or .gpg.'
+}
+run_test 'Encrypted backup verifier rejects unsupported archive extensions' test_data_verify_rejects_unknown_extension
+
+# 13. noVNC config must redact the password.
+test_novnc_config_redacts_password() {
+  local lab="$TMP_ROOT/novnc-lab"
+  mkdir -p "$lab"
+  printf 'services:\n  desktop: {}\n' > "$lab/compose.yaml"
+  printf 'NOVNC_PORT=6080\nVNC_PASSWORD=super-secret-test-value\n' > "$lab/.env"
+  CV_NOVNC_LAB_DIR="$lab" bash "$(helper cv-novnc)" config > "$TMP_ROOT/out"
+  assert_contains "$TMP_ROOT/out" 'VNC_PASSWORD=[REDACTED]'
+  assert_not_contains "$TMP_ROOT/out" 'super-secret-test-value'
+}
+run_test 'noVNC config redacts the VNC password' test_novnc_config_redacts_password
+
+# 14. noVNC validates port range before opening a browser.
+test_novnc_open_rejects_invalid_port() {
+  local lab="$TMP_ROOT/novnc-invalid-port"
+  mkdir -p "$lab"
+  printf 'services: {}\n' > "$lab/compose.yaml"
+  printf 'NOVNC_PORT=70000\n' > "$lab/.env"
+  : > "$MOCK_LOG"
+  if CV_NOVNC_LAB_DIR="$lab" bash "$(helper cv-novnc)" open >"$TMP_ROOT/out" 2>&1; then return 1; fi
+  assert_contains "$TMP_ROOT/out" 'not a valid TCP port'
+  assert_not_contains "$MOCK_LOG" 'open '
+}
+run_test 'noVNC rejects out-of-range ports before opening a browser' test_novnc_open_rejects_invalid_port
+
+# 15. Deployment launcher must stop when its container is absent.
+test_deploy_stops_when_container_missing() {
+  : > "$MOCK_LOG"
+  if "$(helper cv-deploy)" >"$TMP_ROOT/out" 2>&1; then return 1; fi
+  assert_contains "$TMP_ROOT/out" 'container'
+  assert_contains "$MOCK_LOG" 'docker info'
+  assert_not_contains "$MOCK_LOG" 'docker exec'
+}
+run_test 'Deployment launcher refuses to proceed when deployment container is absent' test_deploy_stops_when_container_missing
+
+# 16. Verification argument validation must occur before Docker is called.
+test_verify_validates_options_before_docker() {
+  : > "$MOCK_LOG"
+  if "$(helper cv-verify)" --browser safari >/dev/null 2>&1; then return 1; fi
+  if env -u STAGING_BASE_URL "$(helper cv-verify)" --staging-smoke >/dev/null 2>&1; then return 1; fi
+  [[ ! -s "$MOCK_LOG" ]]
+}
+run_test 'Linux verification rejects invalid options before Docker access' test_verify_validates_options_before_docker
+
+# 17. --set-project validates required files and writes a private config file.
+test_verify_set_project_is_private() {
+  local project="$TMP_ROOT/project" config="$TMP_ROOT/config"
+  mkdir -p "$project" "$config"
+  printf '{}\n' > "$project/package.json"
+  printf '{}\n' > "$project/package-lock.json"
+  printf 'playwright==1.65.2\n' > "$project/requirements-e2e.txt"
+  XDG_CONFIG_HOME="$config" "$(helper cv-verify)" --set-project "$project" >/dev/null
+  [[ "$(cat "$config/collectors-vault/project-dir")" == "$project" ]]
+  python3 - "$config/collectors-vault/project-dir" <<'PY'
+import os, stat, sys
+mode = stat.S_IMODE(os.stat(sys.argv[1]).st_mode)
+raise SystemExit(0 if mode == 0o600 else 1)
+PY
+}
+run_test 'Verification project setting validates files and uses mode 600' test_verify_set_project_is_private
+
+# 18. JSON config validation detects malformed JSON and ignores node_modules.
+test_config_check_detects_invalid_json() {
+  local repo="$TMP_ROOT/config-project"
+  mkdir -p "$repo/node_modules/fake" "$repo/src"
+  printf '{"ok":true}\n' > "$repo/good.json"
+  printf '{invalid\n' > "$repo/src/bad.json"
+  printf '{invalid\n' > "$repo/node_modules/fake/ignored.json"
+  if "$(helper cv-config-check)" "$repo" >"$TMP_ROOT/out" 2>&1; then return 1; fi
+  assert_contains "$TMP_ROOT/out" '[INVALID] ./src/bad.json'
+  assert_not_contains "$TMP_ROOT/out" 'ignored.json'
+}
+run_test 'JSON configuration checker catches malformed files and prunes dependencies' test_config_check_detects_invalid_json
+
+# 19. JSON report is parseable and private.
+test_report_json_is_valid_and_private() {
+  local repo="$TMP_ROOT/report-project" report_dir="$TMP_ROOT/reports" report
+  mkdir -p "$repo" "$report_dir"
+  CV_REPORT_DIR="$report_dir" "$(helper cv-report-json)" "$repo" > "$TMP_ROOT/out"
+  report="$(cat "$TMP_ROOT/out")"
+  python3 - "$report" <<'PY'
+import json, os, stat, sys
+path = sys.argv[1]
+with open(path, encoding='utf-8') as f:
+    data = json.load(f)
+assert data['project']
+assert 'generated_at' in data
+assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+PY
+}
+run_test 'JSON diagnostic report is valid and created with mode 600' test_report_json_is_valid_and_private
+
+# 20. Project resolver refuses a missing directory.
+test_repo_resolver_rejects_missing_path() {
+  if CV_PROJECT_DIR="$TMP_ROOT/does-not-exist" "$(helper cv-doctor)" >/dev/null 2>&1; then return 1; fi
+}
+run_test 'Shared project resolver rejects missing project paths' test_repo_resolver_rejects_missing_path
+
+printf '\n===== CV INTEGRATION TEST RESULTS =====\n'
+printf 'Passed:  %d\nFailed:  %d\nSkipped: %d\n' "$PASS" "$FAIL" "$SKIP"
+printf 'Scope: isolated temporary directories and mocked external commands only.\n'
+if (( FAIL > 0 )); then exit 1; fi
+printf 'CV integration tests PASSED. No live integrations were invoked.\n'

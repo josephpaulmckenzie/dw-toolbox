@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# Collector's Vault verification in a pinned Linux/Playwright container.
+# This avoids host OS/browser mismatches and keeps Linux node_modules out of the Mac checkout.
+
+set -Eeuo pipefail
+
+readonly SCRIPT_NAME="${0##*/}"
+readonly CONFIG_ROOT="${XDG_CONFIG_HOME:-${HOME}/.config}/collectors-vault"
+readonly CONFIG_FILE="${CONFIG_ROOT}/project-dir"
+readonly CACHE_ROOT="${XDG_CACHE_HOME:-${HOME}/.cache}/collectors-vault"
+readonly IMAGE_TAG="collectors-vault-e2e:node24.22.0-playwright1.65.2-noble"
+readonly DOCKER_BUILD_DIR="${CACHE_ROOT}/e2e-linux-image"
+
+PROJECT_OVERRIDE=""
+BROWSER="all"
+RUN_CHECK=1
+RUN_BUILD=1
+RUN_E2E=1
+RUN_STAGING_SMOKE=0
+
+usage() {
+  cat <<USAGE
+${SCRIPT_NAME} - verify Collector's Vault inside a pinned Linux container
+
+Usage:
+  cv-verify [PROJECT_DIR] [options]
+  cv-verify --set-project PROJECT_DIR
+
+Options:
+  --repo, -C PATH       Project directory for this run.
+  --browser ENGINE      E2E browser: all, chromium, or webkit (default: all).
+  --skip-check          Skip TypeScript and Vitest checks.
+  --skip-build          Skip Lambda Web build/package validation.
+  --skip-e2e            Skip browser user journeys.
+  --staging-smoke       Also run staging CRUD smoke test (requires STAGING_BASE_URL).
+  --set-project PATH    Save the default project directory.
+  -h, --help            Show this help.
+
+Execution environment:
+  Ubuntu 24.04 Playwright image pinned to 1.65.2, Node.js 24.22.0,
+  Chromium and WebKit. No host Python, Node modules, or Google Chrome required.
+USAGE
+}
+
+log() { printf '\n[%s] %s\n' "$(date '+%H:%M:%S')" "$*"; }
+fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+on_error() {
+  local exit_code=$?
+  printf '\nERROR: command failed at line %s (exit %s).\n' "${BASH_LINENO[0]:-unknown}" "$exit_code" >&2
+  exit "$exit_code"
+}
+trap on_error ERR
+
+validate_project_dir() {
+  local candidate="$1"
+  [[ -d "$candidate" ]] || fail "Project directory does not exist: $candidate"
+  candidate="$(cd -- "$candidate" && pwd -P)"
+  [[ -f "$candidate/package.json" ]] || fail "No package.json found in: $candidate"
+  [[ -f "$candidate/package-lock.json" ]] || fail "No package-lock.json found in: $candidate"
+  [[ -f "$candidate/requirements-e2e.txt" ]] || fail "No requirements-e2e.txt found in: $candidate"
+  printf '%s' "$candidate"
+}
+
+save_project_dir() {
+  local candidate
+  candidate="$(validate_project_dir "$1")"
+  umask 077
+  mkdir -p "$CONFIG_ROOT"
+  printf '%s\n' "$candidate" > "$CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE"
+  printf "Saved Collector's Vault project directory:\n  %s\n" "$candidate"
+}
+
+resolve_project_dir() {
+  local candidate=""
+  if [[ -n "$PROJECT_OVERRIDE" ]]; then
+    candidate="$PROJECT_OVERRIDE"
+  elif [[ -n "${CV_PROJECT_DIR:-}" ]]; then
+    candidate="$CV_PROJECT_DIR"
+  elif [[ -f "$CONFIG_FILE" ]]; then
+    IFS= read -r candidate < "$CONFIG_FILE" || true
+  elif command -v git >/dev/null 2>&1; then
+    candidate="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  [[ -n "$candidate" ]] || candidate="$PWD"
+  validate_project_dir "$candidate"
+}
+
+parse_args() {
+  local positional_seen=0
+  while (($# > 0)); do
+    case "$1" in
+      --repo|-C)
+        (($# >= 2)) || fail "$1 requires a directory path."
+        PROJECT_OVERRIDE="$2"; shift 2 ;;
+      --set-project)
+        (($# >= 2)) || fail "--set-project requires a directory path."
+        save_project_dir "$2"; exit 0 ;;
+      --browser)
+        (($# >= 2)) || fail "--browser requires all, chromium, or webkit."
+        BROWSER="$2"; shift 2 ;;
+      --skip-check) RUN_CHECK=0; shift ;;
+      --skip-build) RUN_BUILD=0; shift ;;
+      --skip-e2e) RUN_E2E=0; shift ;;
+      --staging-smoke) RUN_STAGING_SMOKE=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      --*) fail "Unknown option: $1 (use --help for usage)." ;;
+      *)
+        ((positional_seen == 0)) || fail "Only one project directory may be supplied."
+        PROJECT_OVERRIDE="$1"; positional_seen=1; shift ;;
+    esac
+  done
+  case "$BROWSER" in all|chromium|webkit) ;; *) fail "Invalid browser '$BROWSER'. Use all, chromium, or webkit." ;; esac
+  if ((RUN_CHECK == 0 && RUN_BUILD == 0 && RUN_E2E == 0 && RUN_STAGING_SMOKE == 0)); then
+    fail "All tasks are disabled."
+  fi
+  if ((RUN_STAGING_SMOKE == 1)) && [[ -z "${STAGING_BASE_URL:-}" ]]; then
+    fail "--staging-smoke requires STAGING_BASE_URL=https://your-staging-api-origin."
+  fi
+}
+
+write_dockerfile() {
+  mkdir -p "$DOCKER_BUILD_DIR"
+  cat > "${DOCKER_BUILD_DIR}/Dockerfile" <<'DOCKERFILE'
+# Pinned browser/system-dependency image matching requirements-e2e.txt.
+# Use Ubuntu 24.04 directly because Microsoft has not published the
+# v1.65.2-noble Playwright image tag. Install the exact Python package version
+# and let that version download its matching Chromium/WebKit browser builds.
+FROM ubuntu:24.04
+
+ARG NODE_VERSION=24.22.0
+ARG TARGETARCH
+ARG PLAYWRIGHT_VERSION=1.65.2
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+ENV PATH="/opt/node/bin:${PATH}"
+
+# The Linux E2E fixture creates a temporary CA, updates the container trust
+# store, and uses certutil for Chromium/Firefox-style NSS trust databases.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       ca-certificates curl xz-utils python3 python3-venv python3-pip \
+       sudo openssl libnss3-tools libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pin Node to the project's exact toolchain version.
+RUN set -eux; \
+    export PATH="/opt/node/bin:$PATH"; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) NODE_ARCH="x64" ;; \
+      arm64) NODE_ARCH="arm64" ;; \
+      *) echo "Unsupported container architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz; \
+    mkdir -p /opt/node; \
+    tar -xJf /tmp/node.tar.xz --strip-components=1 -C /opt/node; \
+    rm /tmp/node.tar.xz; \
+    /opt/node/bin/node --version; \
+    /opt/node/bin/npm --version
+
+ENV PATH="/opt/node/bin:/opt/e2e-venv/bin:${PATH}"
+WORKDIR /workspace
+
+# Install Playwright once, then install browsers and their Linux system
+# dependencies using the same exact Playwright version. This prevents browser
+# executable mismatches between the Python package and prebuilt image layers.
+RUN python3 -m venv /opt/e2e-venv \
+    && /opt/e2e-venv/bin/python -m pip install --no-cache-dir --upgrade pip \
+    && /opt/e2e-venv/bin/python -m pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \
+    && /opt/e2e-venv/bin/python -m playwright install --with-deps chromium webkit \
+    && /opt/e2e-venv/bin/python -m playwright --version \
+    && /opt/node/bin/node --version \
+    && /opt/node/bin/npm --version
+DOCKERFILE
+}
+
+ensure_docker() {
+  command -v docker >/dev/null 2>&1 || fail "Docker CLI not found. Install it with: brew install docker."
+  command -v colima >/dev/null 2>&1 || fail "Colima not found. Install it with: brew install colima."
+
+  if ! colima status >/dev/null 2>&1; then
+    log "Colima is stopped. Starting Colima..."
+    colima start --cpu 4 --memory 4 --disk 50
+  else
+    log "Colima is already running."
+  fi
+
+  # Use Colima for this script without changing the user's global context.
+  export DOCKER_CONTEXT=colima
+
+  local os_type=""
+  local attempt
+
+  log "Waiting for the Colima Docker engine..."
+
+  for attempt in {1..60}; do
+    os_type="$(docker info --format '{{.OSType}}' 2>/dev/null || true)"
+
+    if [[ "$os_type" == "linux" ]]; then
+      log "Colima Docker engine is ready."
+      return 0
+    fi
+
+    sleep 2
+  done
+
+  fail "Colima started, but its Docker engine did not become ready within 120 seconds."
+}
+
+build_image() {
+  write_dockerfile
+  log "Building/refreshing the pinned Linux E2E image (Playwright 1.65.2; Chromium + WebKit)"
+  docker build --pull --tag "$IMAGE_TAG" --file "${DOCKER_BUILD_DIR}/Dockerfile" "$DOCKER_BUILD_DIR"
+}
+
+run_container_checks() {
+  local container_script
+  local -a docker_args
+
+  container_script=$'set -Eeuo pipefail\nnpm ci\nnode --version\npython --version\npython -m playwright --version\n'
+  if ((RUN_CHECK == 1)); then
+    container_script+=$'npm run check\n'
+  fi
+  if ((RUN_BUILD == 1)); then
+    container_script+=$'npm run check:lambda-web\n'
+  fi
+  if ((RUN_E2E == 1)); then
+    container_script+="npm run test:e2e -- --browser ${BROWSER}"$'\n'
+  fi
+  if ((RUN_STAGING_SMOKE == 1)); then
+    container_script+=$'npm run test:staging:smoke\n'
+  fi
+
+  log "Running requested Collector's Vault checks inside Linux container"
+  docker_args=(
+    run --rm --init --ipc=host
+    --volume "${PROJECT_DIR}:/workspace"
+    --tmpfs /workspace/node_modules:rw,exec,size=2g
+    --workdir /workspace
+    --env CI=1
+  )
+  if [[ -n "${STAGING_BASE_URL:-}" ]]; then
+    docker_args+=(--env "STAGING_BASE_URL=${STAGING_BASE_URL}")
+  fi
+  docker_args+=("$IMAGE_TAG" bash -lc "$container_script")
+  docker "${docker_args[@]}"
+}
+
+main() {
+  parse_args "$@"
+  PROJECT_DIR="$(resolve_project_dir)"
+  mkdir -p "$CACHE_ROOT"
+  log "Collector's Vault project: $PROJECT_DIR"
+  log "Linux verification: Node 24.22.0; Playwright 1.65.2; Ubuntu 24.04; browser=$BROWSER"
+  ensure_docker
+  build_image
+  run_container_checks
+  log "All requested Collector's Vault checks completed successfully in Linux."
+  if ((RUN_BUILD == 1)); then
+    printf 'Lambda deployment package: %s/.lambda-web\n' "$PROJECT_DIR"
+  fi
+}
+
+main "$@"

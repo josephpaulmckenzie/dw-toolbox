@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cmd="${1:-status}"
+root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+cd "$root"
+has_script() { node -e 'const p=require(process.argv[1]);process.exit(p.scripts&&p.scripts[process.argv[2]]?0:1)' "$root/package.json" "$1" 2>/dev/null; }
+run_script() { local name="$1"; if has_script "$name"; then npm run "$name"; else echo "No package script '$name' found." >&2; return 2; fi; }
+case "$cmd" in
+  status)
+    echo "Project: $root"
+    git status --short --branch
+    if [[ -f package.json ]]; then node -e 'const p=require("./package.json");console.log("Package:",p.name||"(unnamed)");console.log("Scripts:",Object.keys(p.scripts||{}).join(", "))'; fi
+    ;;
+  test) run_script test ;;
+  typecheck) run_script typecheck ;;
+  build) run_script build ;;
+  verify) command -v cv-verify >/dev/null || { echo 'cv-verify is not installed.' >&2; exit 2; }; cv-verify ;;
+  e2e) if has_script test:e2e; then run_script test:e2e; elif [[ -f tests/e2e/run_browser_tests.py ]]; then python3 tests/e2e/run_browser_tests.py; else echo 'No E2E entry point detected.' >&2; exit 2; fi ;;
+  scripts) node -e 'const p=require("./package.json");console.log(Object.entries(p.scripts||{}).map(([k,v])=>`${k}: ${v}`).join("\n"))' ;;
+  help|-h|--help) echo 'Usage: cv-project [status|test|typecheck|build|verify|e2e|scripts]' ;;
+  *) echo "Unknown action: $cmd" >&2; echo 'Try: cv-project help' >&2; exit 2 ;;
+esac

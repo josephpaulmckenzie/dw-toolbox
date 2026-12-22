@@ -1,0 +1,7 @@
+#!/bin/bash
+set -euo pipefail
+
+pkill -f '[n]ode .*chatgpt-mac-terminal-mcp/dist/server.js' 2>/dev/null || true
+pkill -f '[t]unnel-client run --profile collectors-vault-mac' 2>/dev/null || true
+
+echo "Collectors Vault MCP server and tunnel stopped."

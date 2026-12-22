@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo="${1:-${CV_PROJECT_DIR:-}}"
+if [[ -z "$repo" ]]; then
+  echo "Usage: cv-env [repo-path] (or set CV_PROJECT_DIR)" >&2
+  exit 2
+fi
+if [[ ! -d "$repo" ]]; then echo "Not a directory: $repo" >&2; exit 2; fi
+echo "=== ENVIRONMENT SNAPSHOT: $repo ==="
+echo "Path: $repo"
+echo "Node: $(node --version 2>/dev/null || echo missing)"
+echo "npm: $(npm --version 2>/dev/null || echo missing)"
+echo "Git branch: $(git -C "$repo" branch --show-current 2>/dev/null || echo not-a-git-repo)"
+echo "Git status:"
+git -C "$repo" status --short --branch 2>/dev/null || true
+echo
+echo "Runtime/config files:"
+for f in .nvmrc package.json package-lock.json tsconfig.json vite.config.ts playwright.config.ts; do
+  [[ -f "$repo/$f" ]] && echo "  ✓ $f"
+done
+if [[ -f "$repo/package.json" ]]; then
+  echo
+  echo "Package scripts:"
+  node -e 'const p=require(process.argv[1]); console.log(JSON.stringify(p.scripts||{},null,2))' "$repo/package.json" 2>/dev/null || true
+fi

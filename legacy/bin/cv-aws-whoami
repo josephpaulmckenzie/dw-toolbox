@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+region="${AWS_REGION:-${AWS_DEFAULT_REGION:-}}"
+profile="${AWS_PROFILE:-default}"
+printf 'AWS profile: %s\n' "$profile"
+printf 'Region: %s\n' "${region:-not set}"
+aws sts get-caller-identity --output table
+printf '\nEffective CLI configuration:\n'
+aws configure list
+printf '\nRead-only identity check complete. No AWS resources were changed.\n'

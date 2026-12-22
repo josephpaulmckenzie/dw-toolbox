@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+table="${1:-}"
+region="${2:-${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-2}}}"
+[[ -n "$table" ]] || { echo "Usage: cv-aws-dynamodb-backup TABLE_NAME [REGION]" >&2; exit 2; }
+account="$(aws sts get-caller-identity --query Account --output text)"
+arn="$(aws dynamodb describe-table --table-name "$table" --region "$region" --query 'Table.TableArn' --output text)"
+stamp="$(date -u '+%Y%m%dT%H%M%SZ')"
+backup_name="${table}-manual-${stamp}"
+echo "AWS account: $account"
+echo "Region:      $region"
+echo "Table:       $table"
+echo "Table ARN:   $arn"
+echo "Backup name: $backup_name"
+echo
+echo "This creates a billable on-demand DynamoDB backup. It does not alter the table."
+source "$(dirname "$0")/_cv-common"
+cv_confirm "Create this backup in the account and region shown?" || { echo "Cancelled."; exit 0; }
+aws dynamodb create-backup --table-name "$table" --backup-name "$backup_name" --region "$region" \
+  --query 'BackupDetails.{Name:BackupName,Arn:BackupArn,Status:BackupStatus,Created:BackupCreationDateTime}' --output table

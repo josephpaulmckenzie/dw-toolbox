@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+BIN_DIR="$HOME/.local/bin"
+
+# Terminal styling: automatically disabled when stdout is not a terminal.
+if [[ -t 1 && "${TERM:-}" != "dumb" && -z "${NO_COLOR:-}" ]]; then
+  CV_RESET=$'[0m'
+  CV_BOLD=$'[1m'
+  CV_CYAN=$'[36m'
+  CV_BLUE=$'[34m'
+  CV_GREEN=$'[32m'
+  CV_YELLOW=$'[33m'
+  CV_DIM=$'[2m'
+else
+  CV_RESET=''
+  CV_BOLD=''
+  CV_CYAN=''
+  CV_BLUE=''
+  CV_GREEN=''
+  CV_YELLOW=''
+  CV_DIM=''
+fi
+
+cv_header() {
+  local title="$1" subtitle="${2:-Personal Developer Toolbox}"
+  printf '\n%s╭──────────────────────────────────────────────────────────────╮%s\n' "$CV_CYAN" "$CV_RESET"
+  printf '%s│%s  %s%-58s%s%s│%s\n' "$CV_CYAN" "$CV_RESET" "$CV_BOLD" "$title" "$CV_RESET" "$CV_CYAN" "$CV_RESET"
+  printf '%s│%s  %-58s%s│%s\n' "$CV_CYAN" "$CV_RESET" "$subtitle" "$CV_CYAN" "$CV_RESET"
+  printf '%s╰──────────────────────────────────────────────────────────────╯%s\n\n' "$CV_CYAN" "$CV_RESET"
+}
+
+cv_section() { printf '\n%s%s%s\n' "$CV_BOLD$CV_BLUE" "$1" "$CV_RESET"; }
+cv_rule() { printf '%s────────────────────────────────────────────────────────────────%s\n' "$CV_DIM" "$CV_RESET"; }
+cv_command() { printf '  %s%-22s%s %s\n' "$CV_GREEN" "$1" "$CV_RESET" "$2"; }
+
+usage() {
+  cv_header "CV COMMAND CENTER" "Personal Development Operations Toolbox"
+  printf '%sUsage%s
+  cv-bash %sCOMMAND%s [arguments]
+  cv-bash %shelp%s [COMMAND]
+  cv-bash COMMAND %s--help%s
+' "$CV_BOLD" "$CV_RESET" "$CV_CYAN" "$CV_RESET" "$CV_CYAN" "$CV_RESET" "$CV_CYAN" "$CV_RESET"
+
+  cv_section "PROJECT & WORKFLOW"
+  cv_command "status [PATH]" "Git and project overview"
+  cv_command "snapshot [PATH]" "Timestamped diagnostic report"
+  cv_command "doctor [PATH]" "Inspect development prerequisites"
+  cv_command "test [PATH]" "Run project checks in sequence"
+  cv_command "preflight [PATH]" "Repository cleanliness and prerequisites"
+  cv_command "release-check [PATH]" "Review main-branch readiness"
+  cv_command "sync [PATH]" "Fetch, rebase, update, and push"
+  cv_command "verify [args...]" "Pinned Linux verification environment"
+  cv_command "deploy [args...]" "Docker-based staging deployment"
+
+  cv_section "AWS · INSPECTION & OPERATIONS"
+  cv_command "aws-whoami" "Show active AWS identity"
+  cv_command "aws-audit [REGION]" "Inspect CloudFormation, Lambda, and S3"
+  cv_command "aws-stack STACK" "Inspect a CloudFormation stack"
+  cv_command "aws-lambda FUNCTION" "Inspect Lambda configuration"
+  cv_command "aws-api URL" "Check an HTTPS endpoint"
+  cv_command "aws-iam" "Inspect IAM metadata"
+  cv_command "aws-cost [DAYS]" "Query Cost Explorer (1–90 days)"
+  cv_command "aws-backup-inventory" "Inspect S3 and DynamoDB recovery settings"
+  cv_command "aws-changeset NAME" "Inspect a change set; never execute it"
+  cv_command "aws-recovery-inventory" "Inspect recovery capabilities"
+  cv_command "aws-dynamodb-backup TABLE" "Create backup after confirmation"
+
+  cv_section "MAC & SYSTEM"
+  cv_command "disk" "Disk usage overview"
+  cv_command "large-files [PATH]" "Find large files; never deletes"
+  cv_command "network" "DNS and connectivity diagnostics"
+  cv_command "docker" "Docker / Colima status"
+  cv_command "novnc COMMAND" "Manage the separate local noVNC desktop"
+  cv_command "mcp" "Manage MCP server, tunnel, and logs"
+  cv_command "mac-backup" "Inspect Time Machine"
+  cv_command "mac-startup" "Inspect login items and launch agents"
+  cv_command "pi-health USER@HOST" "Inspect Raspberry Pi over SSH"
+
+  cv_section "GIT & RECOVERY"
+  cv_command "git-check [PATH]" "Diff and status summary"
+  cv_command "git-recovery [PATH]" "Inspect reflog, stashes, unreachable commits"
+  cv_command "backup [PATH]" "Create a source archive"
+  cv_command "backup-verify FILE" "Verify archive and checksum"
+  cv_command "cleanup-preview" "Preview eligible cache cleanup"
+  cv_command "cleanup-safe" "Remove selected caches after confirmation"
+  cv_command "recovery-plan [PATH]" "Create recovery-readiness report"
+  cv_command "data-backup SOURCE" "Create encrypted local archive"
+  cv_command "data-verify ARCHIVE" "Verify encrypted backup"
+  cv_command "data-restore-drill FILE" "Restore into an isolated directory"
+
+  cv_section "PROJECT DIAGNOSTICS"
+  cv_command "vault-integrity" "Inspect project layout and data paths"
+  cv_command "config-check" "Validate JSON configuration"
+  cv_command "node-audit" "Inspect npm dependency health"
+  cv_command "playwright" "Inspect Playwright and browsers"
+  cv_command "report-json"           "Write private diagnostic report"
+  cv_command "self-test"             "Test the CV toolkit itself"
+  cv_command "integration-test"      "Run safe mocked command integration tests"
+  cv_command "hardening-test"        "Run archive, URL, credential, and safety-boundary tests"
+
+  cv_rule
+  printf '  %sTIP%s  Run %scv-bash help COMMAND%s for details.
+' "$CV_YELLOW" "$CV_RESET" "$CV_CYAN" "$CV_RESET"
+  printf '       Run %scv-bash COMMAND --help%s for command-specific guidance.
+
+' "$CV_CYAN" "$CV_RESET"
+}
+
+
+
+
+
+
+command_help() {
+  local command="${1:-}"
+  local description=""
+  local usage_line="cv-bash ${command}"
+  local safety=""
+
+  case "$command" in
+    verify) exec "$BIN_DIR/cv-verify" --help ;;
+  mcp) usage_line="cv-bash mcp {start|stop|status|restart}"; description="Manages the three-tab MCP server, tunnel, and live log workflow."; safety="Uses existing launchers; status is read-only." ;;
+    deploy) exec "$BIN_DIR/cv-deploy" --help ;;
+    data-backup) exec "$BIN_DIR/cv-data-backup" --help ;;
+    status) usage_line="cv-bash status [PROJECT_PATH]"; description="Shows branch, commit, working-tree state, recent commits, and package scripts."; safety="Read-only." ;;
+    snapshot) usage_line="cv-bash snapshot [PROJECT_PATH]"; description="Writes a timestamped local report of Git state, tool versions, scripts, and disk usage."; safety="Review before sharing." ;;
+    doctor) usage_line="cv-bash doctor [PROJECT_PATH]"; description="Checks local tools, Docker, AWS CLI, SAM, Python, Playwright, project files, and deployment container."; safety="Diagnostics only." ;;
+    test) usage_line="cv-bash test [PROJECT_PATH]"; description="Runs available npm checks in sequence; installs locked dependencies with npm ci if node_modules is absent."; safety="May install dependencies." ;;
+    preflight) usage_line="cv-bash preflight [PROJECT_PATH]"; description="Checks required package files/scripts, Git status, whitespace, and Node pin."; safety="Does not push or deploy." ;;
+    release-check) usage_line="cv-bash release-check [PROJECT_PATH]"; description="Fetches origin refs and compares current branch with origin/main."; safety="Does not merge, push, tag, or deploy." ;;
+    sync) usage_line="cv-bash sync [PROJECT_PATH]"; description="Fetches origin, rebases onto origin/main, runs cc-update, then pushes."; safety="Stops on any failure; may rewrite local commits during rebase." ;;
+    aws-whoami) usage_line="cv-bash aws-whoami"; description="Shows identity resolved by macOS AWS CLI credentials/profile."; safety="Separate from deployment-container credentials." ;;
+    aws-audit) usage_line="cv-bash aws-audit [REGION]"; description="Read-only inventory of AWS identity, CloudFormation stacks, Lambda functions, and S3 bucket names." ;;
+    aws-stack) usage_line="cv-bash aws-stack STACK_NAME [REGION]"; description="Shows stack status, outputs, parameters, and recent events."; safety="Read-only." ;;
+    aws-lambda) usage_line="cv-bash aws-lambda FUNCTION_NAME [REGION]"; description="Inspects Lambda configuration and recent log-stream metadata."; safety="Does not change the function." ;;
+    aws-api) usage_line="cv-bash aws-api https://HOST/PATH"; description="Makes an HTTPS request and prints response body and HTTP timing/status." ;;
+    aws-iam) usage_line="cv-bash aws-iam"; description="Lists IAM account summary, role metadata, and customer-managed policy metadata."; safety="Does not retrieve policy documents or credentials." ;;
+    aws-cost) usage_line="cv-bash aws-cost [DAYS]"; description="Queries Cost Explorer for 1–90 days of service-level unblended cost."; safety="Requires Cost Explorer access; data may lag." ;;
+    aws-backup-inventory) usage_line="cv-bash aws-backup-inventory"; description="Inspects S3 bucket versioning/lifecycle and DynamoDB PITR in configured region."; safety="Read-only." ;;
+    aws-changeset) usage_line="cv-bash aws-changeset CHANGE_SET_NAME [REGION]"; description="Displays change-set actions and replacement indicators."; safety="Never executes a change set." ;;
+    aws-recovery-inventory) usage_line="cv-bash aws-recovery-inventory [REGION]"; description="Inspects DynamoDB PITR, AWS Backup vaults/recovery points, and S3 versioning."; safety="Read-only." ;;
+    aws-dynamodb-backup) usage_line="cv-bash aws-dynamodb-backup TABLE_NAME [REGION]"; description="Creates an on-demand DynamoDB backup after interactive confirmation."; safety="Billable. Verify account, region, table, and cost." ;;
+    disk) usage_line="cv-bash disk"; description="Shows filesystem capacity and selected developer-cache sizes."; safety="Read-only." ;;
+    large-files) usage_line="cv-bash large-files [PATH]"; description="Finds large files under the selected path."; safety="Does not delete anything." ;;
+    network) usage_line="cv-bash network"; description="Runs DNS and connectivity diagnostics."; safety="Read-only." ;;
+    docker) usage_line="cv-bash docker"; description="Shows Docker/Colima context, daemon, version, architecture, CPU, and memory."; safety="Read-only." ;;
+    mac-backup) usage_line="cv-bash mac-backup"; description="Inspects Time Machine status and configured destinations."; safety="Does not start or delete backups." ;;
+    mac-startup) usage_line="cv-bash mac-startup"; description="Inspects login items and LaunchAgent metadata."; safety="Does not change startup configuration." ;;
+    pi-health) usage_line="cv-bash pi-health USER@HOST"; description="Inspects Raspberry Pi service, Motion, disk, camera, journal, and Tailscale over SSH."; safety="Does not restart or reconfigure services." ;;
+    git-check) usage_line="cv-bash git-check [PROJECT_PATH]"; description="Shows Git status, whitespace checks, diff summaries, and untracked non-ignored files."; safety="Read-only." ;;
+    git-recovery) usage_line="cv-bash git-recovery [PROJECT_PATH]"; description="Inspects branches, stashes, reflog, and unreachable commits."; safety="Does not reset, prune, or modify refs." ;;
+    backup) usage_line="cv-bash backup [PROJECT_PATH]"; description="Creates a prompted source archive under ~/Backups/collectors-vault by default."; safety="Secrets and common data directories excluded where known; not a database backup." ;;
+    backup-verify) usage_line="cv-bash backup-verify ARCHIVE.tar.gz"; description="Checks archive readability and adjacent SHA-256 checksum when present." ;;
+    cleanup-preview) usage_line="cv-bash cleanup-preview [PROJECT_PATH]"; description="Shows only the three eligible test-cache directories."; safety="Does not remove anything." ;;
+    cleanup-safe) usage_line="cv-bash cleanup-safe [PROJECT_PATH]"; description="Removes selected test caches after interactive confirmation."; safety="Limited to __pycache__, .pytest_cache, and .mypy_cache." ;;
+    recovery-plan) usage_line="cv-bash recovery-plan [PROJECT_PATH]"; description="Writes a private report of relevant configuration keys, candidate data paths, Git state, and AWS identity."; safety="Does not read .env values or database records." ;;
+    data-verify) usage_line="cv-bash data-verify ENCRYPTED_ARCHIVE.age|.gpg"; description="Verifies checksum when available, tests decryption, and checks tar readability."; safety="Not an application-level restore." ;;
+    data-restore-drill) usage_line="cv-bash data-restore-drill ENCRYPTED_ARCHIVE.age|.gpg"; description="Decrypts and extracts into a new isolated folder under ~/Restore-Drills."; safety="Rejects unsafe paths; does not overwrite live project." ;;
+    vault-integrity) usage_line="cv-bash vault-integrity [PROJECT_PATH]"; description="Checks expected project files, candidate data folders/sizes, and secret-like tracked filenames."; safety="Lists filenames only." ;;
+    config-check) usage_line="cv-bash config-check [PROJECT_PATH]"; description="Parses JSON files outside dependency and build-output directories."; safety="Does not rewrite configuration." ;;
+    node-audit) usage_line="cv-bash node-audit [PROJECT_PATH]"; description="Inspects Node/npm versions, dependencies, and production npm audit findings."; safety="Does not run npm audit fix." ;;
+    novnc) exec "$HOME/.local/bin/cv-novnc" --help ;;
+    playwright) usage_line="cv-bash playwright [PROJECT_PATH]"; description="Inspects Python, Playwright, browsers, E2E options, and pinned requirements."; safety="Read-only." ;;
+    integration-test) usage_line="cv-bash integration-test"; description="Runs command-level safety and behavior tests using temporary fixtures and mocked external tools."; safety="No live AWS, Docker, SSH, Time Machine, deployment, or real backup operations are invoked." ;;
+    hardening-test) usage_line="cv-bash hardening-test"; description="Runs archive validation, checksum, URL, credential-redaction, and safety-boundary tests."; safety="Uses isolated temporary fixtures and mocked external commands only." ;;
+    self-test) usage_line="cv-bash self-test [--source-only]"; description="Tests toolkit syntax, routing, argument forwarding, help, installer, and safety fixtures."; safety="Uses temporary directories and mocked commands; does not invoke live AWS, Docker, SSH, or noVNC operations." ;;
+    report-json) usage_line="cv-bash report-json [PROJECT_PATH]"; description="Writes a mode-600 JSON report under ~/Library/Logs/cv-toolkit."; safety="Review paths and Git details before sharing." ;;
+    *) printf '%sUnknown help topic:%s %s
+
+' "$CV_YELLOW" "$CV_RESET" "$command" >&2; usage >&2; return 2 ;;
+  esac
+
+  cv_header "CV COMMAND CENTER" "Command Reference"
+  printf '%sCOMMAND%s
+  %s%s%s
+
+' "$CV_BOLD" "$CV_RESET" "$CV_CYAN" "$usage_line" "$CV_RESET"
+  cv_section "DESCRIPTION"
+  printf '  %s
+' "$description"
+  [[ -z "$safety" ]] || printf '  %s%s%s
+' "$CV_DIM" "$safety" "$CV_RESET"
+  cv_section "EXAMPLES"
+  printf '  %s%s%s
+' "$CV_GREEN" "$usage_line" "$CV_RESET"
+  cv_rule
+  printf '  %sRun %scv-bash help%s for the complete command catalog.%s
+
+' "$CV_DIM" "$CV_CYAN" "$CV_DIM" "$CV_RESET"
+}
+
+
+
+
+
+
+cmd="${1:-}"
+if [[ "$cmd" == "help" ]]; then
+  shift || true
+  if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then usage; exit 0; fi
+  command_help "$1"
+  exit $?
+fi
+[[ -n "$cmd" ]] || { usage; exit 0; }
+shift || true
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  command_help "$cmd"
+  exit $?
+fi
+case "$cmd" in
+  -h|--help) usage ;;
+  integration-test) exec "$BIN_DIR/cv-integration-test" "$@" ;;
+  hardening-test) exec "$BIN_DIR/cv-hardening-test" "$@" ;;
+  self-test) exec "$BIN_DIR/cv-self-test" "$@" ;;
+  status) exec "$BIN_DIR/cv-status" "$@" ;;
+  snapshot) exec "$BIN_DIR/cv-snapshot" "$@" ;;
+  doctor) exec "$BIN_DIR/cv-doctor" "$@" ;;
+  test) exec "$BIN_DIR/cv-test" "$@" ;;
+  preflight) exec "$BIN_DIR/cv-preflight" "$@" ;;
+  release-check) exec "$BIN_DIR/cv-release-check" "$@" ;;
+  sync)
+    project_path="${1:-$PWD}"
+    if [[ $# -gt 1 ]]; then
+      printf "Usage: cv-bash sync [PROJECT_PATH]\\n" >&2
+      exit 2
+    fi
+    if [[ ! -d "$project_path/.git" && ! -f "$project_path/.git" ]]; then
+      printf "Not a Git repository: %s\\n" "$project_path" >&2
+      exit 2
+    fi
+    cd "$project_path"
+    git fetch && git rebase origin/main && cc-update && git push
+    ;;
+  verify) exec "$BIN_DIR/cv-verify" "$@" ;;
+  mcp) exec "$HOME/bin/cv-mcp-control" "$@" ;;
+  deploy) exec "$BIN_DIR/cv-deploy" "$@" ;;
+  aws-whoami) exec "$BIN_DIR/cv-aws-whoami" "$@" ;;
+  aws-audit) exec "$BIN_DIR/cv-aws-audit" "$@" ;;
+  aws-stack) exec "$BIN_DIR/cv-aws-stack" "$@" ;;
+  aws-lambda) exec "$BIN_DIR/cv-aws-lambda" "$@" ;;
+  aws-api) exec "$BIN_DIR/cv-aws-api" "$@" ;;
+  disk) exec "$BIN_DIR/cv-space" "$@" ;;
+  large-files) exec "$BIN_DIR/cv-large-files" "$@" ;;
+  network) exec "$BIN_DIR/cv-network" "$@" ;;
+  docker) exec "$BIN_DIR/cv-docker" "$@" ;;
+  novnc) exec "$HOME/.local/bin/cv-novnc" "$@" ;;
+  git-check) exec "$BIN_DIR/cv-check-git" "$@" ;;
+  git-recovery) exec "$BIN_DIR/cv-git-recovery" "$@" ;;
+  backup) exec "$BIN_DIR/cv-backup" "$@" ;;
+  backup-verify) exec "$BIN_DIR/cv-backup-verify" "$@" ;;
+  cleanup-preview) exec "$BIN_DIR/cv-cleanup-preview" "$@" ;;
+  cleanup-safe) exec "$BIN_DIR/cv-clean-generated" "$@" ;;
+  aws-iam) exec "$BIN_DIR/cv-aws-iam" "$@" ;;
+  aws-cost) exec "$BIN_DIR/cv-aws-cost" "$@" ;;
+  aws-backup-inventory) exec "$BIN_DIR/cv-aws-backup-inventory" "$@" ;;
+  aws-changeset) exec "$BIN_DIR/cv-aws-changeset" "$@" ;;
+  vault-integrity) exec "$BIN_DIR/cv-vault-integrity" "$@" ;;
+  config-check) exec "$BIN_DIR/cv-config-check" "$@" ;;
+  node-audit) exec "$BIN_DIR/cv-node-audit" "$@" ;;
+  playwright) exec "$BIN_DIR/cv-playwright" "$@" ;;
+  mac-backup) exec "$BIN_DIR/cv-mac-backup" "$@" ;;
+  mac-startup) exec "$BIN_DIR/cv-mac-startup" "$@" ;;
+  pi-health) exec "$BIN_DIR/cv-pi-health" "$@" ;;
+  report-json) exec "$BIN_DIR/cv-report-json" "$@" ;;
+  recovery-plan) exec "$BIN_DIR/cv-recovery-plan" "$@" ;;
+  data-backup) exec "$BIN_DIR/cv-data-backup" "$@" ;;
+  data-verify) exec "$BIN_DIR/cv-data-verify" "$@" ;;
+  data-restore-drill) exec "$BIN_DIR/cv-data-restore-drill" "$@" ;;
+  aws-recovery-inventory) exec "$BIN_DIR/cv-aws-recovery-inventory" "$@" ;;
+  aws-dynamodb-backup) exec "$BIN_DIR/cv-aws-dynamodb-backup" "$@" ;;
+  *) printf 'Unknown command: %s\n\n' "$cmd" >&2; usage >&2; exit 2 ;;
+esac

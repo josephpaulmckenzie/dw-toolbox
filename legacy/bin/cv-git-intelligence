@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+action="${1:-help}"
+if [[ $# -gt 0 ]]; then shift; fi
+repo="${1:-.}"
+if [[ $# -gt 0 ]]; then shift; fi
+
+if [[ "$action" == "-h" || "$action" == "--help" || "$action" == "help" ]]; then
+cat <<'HELP'
+CV Git Intelligence
+Usage: cv git-intelligence ACTION [REPO] [ARGS]
+
+Actions:
+  graph       Branch/commit graph
+  detective   Search commit history, messages, and diffs
+  heatmap     File churn ranking
+  radar       GitHub PR/workflow radar (requires gh)
+  preflight   Merge readiness and overlap analysis
+  graveyard   Stale branch report (safe/read-only)
+  time FILE   History and diffs for a file
+  stats       Repository activity statistics
+  snapshot    Create a working-tree snapshot archive
+  undo        Guided Git recovery menu
+HELP
+exit 0
+fi
+
+if ! git -C "$repo" rev-parse --show-toplevel >/dev/null 2>&1; then
+  echo "Not a Git repository: $repo" >&2; exit 2
+fi
+repo="$(git -C "$repo" rev-parse --show-toplevel)"
+cd "$repo"
+
+case "$action" in
+graph)
+  git log --graph --decorate --oneline --all --color=always -30
+  echo
+  git branch -vv
+  ;;
+detective)
+  query="${1:-}"
+  if [[ -z "$query" ]]; then
+    echo "Usage: cv git-intelligence detective [REPO] SEARCH_TEXT" >&2
+    exit 2
+  fi
+  echo "=== COMMIT MESSAGES ==="
+  git log --all --oneline --decorate --grep="$query" -i
+  echo
+  echo "=== DIFF CONTENT ==="
+  git log --all -S"$query" --oneline --decorate -- .
+  echo
+  echo "=== FILE PATHS ==="
+  git log --all --name-only --pretty=format: | grep -iF "$query" | sort -u || true
+  ;;
+heatmap)
+  echo "=== FILE CHURN (last 500 commits) ==="
+  git log -500 --pretty=format: --name-only |
+    sed '/^$/d' | sort | uniq -c | sort -nr | head -30
+  echo
+  echo "=== RECENT CONTRIBUTORS ==="
+  git shortlog -sne --all | head -15
+  ;;
+radar)
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "GitHub CLI (gh) is not installed. Install it and authenticate with: gh auth login" >&2
+    exit 2
+  fi
+  echo "=== OPEN PULL REQUESTS ==="
+  gh pr list --limit 30
+  echo
+  echo "=== RECENT WORKFLOW RUNS ==="
+  gh run list --limit 10
+  ;;
+preflight)
+  base="${1:-main}"
+  echo "=== WORKING TREE ==="
+  git status --short --branch
+  echo
+  echo "=== WHITESPACE CHECK ==="
+  git diff --check
+  git diff --cached --check
+  echo
+  echo "=== BASE COMPARISON: $base ==="
+  if git rev-parse --verify "$base" >/dev/null 2>&1; then
+    git diff --stat "$base"...HEAD
+    echo
+    echo "=== FILES CHANGED ON CURRENT BRANCH ==="
+    git diff --name-only "$base"...HEAD
+    echo
+    echo "=== FILES CHANGED IN WORKING TREE ==="
+    git diff --name-only
+    echo
+    echo "=== OVERLAP CHECK (branch vs working tree) ==="
+    comm -12 <(git diff --name-only "$base"...HEAD | sort -u) <(git diff --name-only | sort -u) || true
+  else
+    echo "Base ref '$base' not found. Try: git fetch --all"
+    exit 2
+  fi
+  ;;
+graveyard)
+  echo "=== LOCAL BRANCH AGE / MERGE STATUS ==="
+  current="$(git branch --show-current)"
+  while IFS= read -r branch; do
+    [[ -z "$branch" || "$branch" == "$current" ]] && continue
+    last="$(git log -1 --format='%cr' "$branch" 2>/dev/null || echo unknown)"
+    if git merge-base --is-ancestor "$branch" HEAD 2>/dev/null; then status="merged into current"; else status="not merged into current"; fi
+    printf '%-45s | %-20s | %s\\n' "$branch" "$last" "$status"
+  done < <(git for-each-ref --format='%(refname:short)' refs/heads
+  )
+  echo
+  echo "Read-only report. Deletion is intentionally not automated."
+  ;;
+time)
+  file="${1:-}"
+  if [[ -z "$file" ]]; then echo "Usage: cv git-intelligence time [REPO] FILE" >&2; exit 2; fi
+  echo "=== FILE HISTORY: $file ==="
+  git log --follow --date=short --format='%C(auto)%h %ad %an %s' -- "$file"
+  echo
+  echo "=== CURRENT FILE DIFF ==="
+  git diff -- "$file"
+  ;;
+stats)
+  echo "Repository: $repo"
+  echo "Branch: $(git branch --show-current)"
+  echo "Commits: $(git rev-list --count --all)"
+  echo "Branches: $(git branch --list | wc -l | tr -d ' ') local / $(git branch -r | wc -l | tr -d ' ') remote"
+  echo "Contributors:"
+  git shortlog -sne --all | head -15
+  echo
+  echo "Commits by month (last 12 months):"
+  git log --all --since='12 months ago' --date=format:'%Y-%m' --format='%ad' | sort | uniq -c
+  echo
+  echo "Working tree:"
+  git status --short
+  ;;
+snapshot)
+  dest="${1:-$HOME/Backups/cv-git-snapshots}"
+  mkdir -p "$dest"
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  archive="$dest/$(basename "$repo")-$stamp.tar.gz"
+  git status --short
+  echo "Creating snapshot archive: $archive"
+  tar -czf "$archive" --exclude=.git --exclude=node_modules --exclude=.venv --exclude=dist --exclude=coverage -C "$(dirname "$repo")" "$(basename "$repo")"
+  shasum -a 256 "$archive" > "$archive.sha256" 2>/dev/null || sha256sum "$archive" > "$archive.sha256"
+  echo "Snapshot created and checksum written."
+  ;;
+undo)
+  cat <<'UNDO'
+Git Recovery Wizard (read-only guidance)
+1) Unstage files:       git restore --staged <file>
+2) Discard file edits:  git restore <file>       (DESTRUCTIVE to edits)
+3) Undo last commit:    git reset --soft HEAD~1   (keeps staged changes)
+4) Undo last commit:    git reset --mixed HEAD~1  (keeps working files)
+5) Recover a branch:    git reflog
+6) Recover stash:       git stash list
+7) Undo pushed commit:  git revert <commit>      (creates a new commit)
+8) Undo merge:          git revert -m 1 <merge>
+Always inspect status and create a snapshot first. This wizard does not execute commands.
+UNDO
+  ;;
+*)
+  echo "Unknown action: $action" >&2
+  echo "Run: cv git-intelligence --help" >&2
+  exit 2
+  ;;
+esac

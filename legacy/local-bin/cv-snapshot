@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+stamp="$(date '+%Y%m%d-%H%M%S')"
+out="${CV_REPORT_DIR:-$HOME/Library/Logs/cv-toolkit}"
+mkdir -p "$out"
+report="$out/project-snapshot-$stamp.txt"
+{
+  echo "Collector's Vault / Project Snapshot"
+  echo "Generated: $(date)"
+  echo "Project: $repo"
+  echo
+  (cd "$repo" && {
+    echo "=== GIT ==="
+    git status --short --branch
+    git log -5 --oneline --decorate
+    echo
+    echo "=== DIFF CHECK ==="
+    git diff --check
+    git diff --cached --check
+    echo
+    echo "=== TOOLCHAIN ==="
+    node --version 2>&1 || true
+    npm --version 2>&1 || true
+    python3 --version 2>&1 || true
+    docker --version 2>&1 || true
+    aws --version 2>&1 || true
+    sam --version 2>&1 || true
+    echo
+    echo "=== PACKAGE SCRIPTS ==="
+    node -e 'console.log(JSON.stringify(require("./package.json").scripts||{},null,2))' 2>&1 || true
+  })
+  echo
+  echo "=== DISK ==="
+  df -h "$HOME"
+} > "$report"
+chmod 600 "$report"
+printf 'Saved report: %s\n' "$report"

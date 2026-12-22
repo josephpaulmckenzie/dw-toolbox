@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+function_name="${1:-}"
+region="${2:-${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-2}}}"
+[[ -n "$function_name" ]] || { echo "Usage: cv-aws-lambda FUNCTION_NAME [REGION]"; exit 2; }
+aws lambda get-function-configuration --function-name "$function_name" --region "$region" \
+  --query '{Name:FunctionName,Runtime:Runtime,Handler:Handler,Role:Role,Timeout:Timeout,Memory:MemorySize,LastModified:LastModified,State:State,LastUpdateStatus:LastUpdateStatus,EnvironmentKeys:keys(Environment.Variables)}' \
+  --output json
+printf '\nRecent log streams (if the role permits):\n'
+aws logs describe-log-streams --log-group-name "/aws/lambda/$function_name" --region "$region" \
+  --order-by LastEventTime --descending --limit 5 \
+  --query 'logStreams[].{Name:logStreamName,LastEvent:lastEventTimestamp}' --output table 2>/dev/null || true

@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+IMAGE="cv-linux-container-toolkit:latest"
+PROJECT_CONFIG="${XDG_CONFIG_HOME:-${HOME}/.config}/collectors-vault/project-dir"
+usage() { cat <<'EOF'
+cv test — Collector's Vault test dispatcher
+Usage: cv test [suite] [options]
+Suites:
+  (default)       Run unit tests
+  unit            Run Vitest
+  e2e             Run Python Playwright browser tests in Linux Docker
+  photo-crop      Run photo-crop Playwright regression tests in Linux Docker
+  coverage         Run Vitest with coverage
+  all             Run unit, E2E, and photo-crop suites (current checkout)
+  latest-main      Fetch GitHub origin/main and run all suites in clean Linux
+E2E options:
+  --browser ENGINE  chromium, webkit, or all (default: all)
+  --headed          Request headed mode
+  --slow-mo MS     Slow browser actions by MS milliseconds
+Other:
+  --repo PATH      Project directory
+  -h, --help       Show help
+Examples:
+  cv test
+  cv test unit
+  cv test e2e
+  cv test e2e --browser chromium
+  cv test e2e --browser webkit
+  cv test photo-crop
+  cv test coverage
+  cv test all
+  cv test latest-main
+EOF
+}
+err() { printf '[ERROR] %s\n' "$*" >&2; }
+info() { printf '\n[cv test] %s\n' "$*"; }
+resolve_project() {
+  local candidate="${PROJECT_OVERRIDE:-${CV_PROJECT_DIR:-}}"
+  if [[ -z "$candidate" && -f "$PROJECT_CONFIG" ]]; then IFS= read -r candidate < "$PROJECT_CONFIG" || true; fi
+  if [[ -z "$candidate" ]]; then candidate="$(git rev-parse --show-toplevel 2>/dev/null || true)"; fi
+  [[ -n "$candidate" ]] || candidate="$PWD"
+  [[ -d "$candidate" ]] || { err "Project directory not found: $candidate"; exit 2; }
+  candidate="$(cd "$candidate" && pwd -P)"
+  [[ -f "$candidate/package.json" ]] || { err "No package.json found at $candidate"; exit 2; }
+  printf '%s' "$candidate"
+}
+ensure_local_deps() { if [[ ! -d node_modules ]]; then info "node_modules missing; installing locked dependencies with npm ci"; npm ci; fi; }
+run_unit() { info "Unit tests (Vitest)"; ensure_local_deps; npm test; }
+run_coverage() { info "Unit test coverage"; ensure_local_deps; npm run test:coverage; }
+ensure_docker_image() {
+  command -v docker >/dev/null 2>&1 || { err "Docker CLI not found."; exit 2; }
+  docker info >/dev/null 2>&1 || { err "Docker engine is not running. Start Colima first."; exit 2; }
+  docker image inspect "$IMAGE" >/dev/null 2>&1 || { err "Required image is missing: $IMAGE"; err "Build/verify it first; cv test does not silently rebuild browser images."; exit 2; }
+}
+run_linux_script() {
+  local command_script="$1"
+  ensure_docker_image
+  info "Linux browser environment: $IMAGE"
+  # Copy source into the container's writable Linux filesystem. Installing native
+  # packages such as esbuild directly under the macOS bind mount/tmpfs can fail
+  # with EACCES in Colima. Keep the source mount intact and install in /tmp.
+  local workspace_script
+  workspace_script=$'set -Eeuo pipefail\nmkdir -p /tmp/cv-project\ntar --exclude=node_modules -cf - -C /workspace . | tar -xf - -C /tmp/cv-project\ncd /tmp/cv-project\n'"$command_script"
+  docker run --rm --init --ipc=host --volume "$PROJECT_DIR:/workspace:ro" --workdir /workspace --env CI=1 "$IMAGE" bash -lc "$workspace_script"
+}
+run_e2e() {
+  local script
+  script=$'set -Eeuo pipefail\nnpm ci\nnode --version\npython3 --version\npython3 -m playwright --version\npython3 tests/e2e/run_browser_tests.py'
+  if [[ "$BROWSER" != "all" ]]; then script+=" --browser ${BROWSER}"; fi
+  if ((HEADED)); then script+=" --headed"; fi
+  if [[ -n "$SLOW_MO" ]]; then script+=" --slow-mo ${SLOW_MO}"; fi
+  info "E2E browser tests (browser=$BROWSER)"
+  run_linux_script "$script"
+}
+run_photo_crop() { info "Photo-crop browser regression tests"; run_linux_script $'set -Eeuo pipefail\nnpm ci\nnpx playwright test --config=playwright.photo-crop.config.ts'; }
+run_all() { run_unit; run_e2e; run_photo_crop; }
+run_latest_main() {
+  ensure_docker_image
+  command -v git >/dev/null 2>&1 || { err "Git is required for latest-main tests."; exit 2; }
+  git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { err "Project directory is not a Git repository."; exit 2; }
+  info "Fetching GitHub origin/main (local working tree will not be modified)"
+  git -C "$PROJECT_DIR" fetch --quiet origin main
+  local commit
+  commit="$(git -C "$PROJECT_DIR" rev-parse FETCH_HEAD)"
+  info "Pinned GitHub main commit: ${commit}"
+  info "Streaming pinned GitHub snapshot into clean Linux workspace"
+  git -C "$PROJECT_DIR" archive --format=tar "$commit" | docker run --rm --init --ipc=host -i --env CI=1 --env CV_SOURCE_COMMIT="$commit" "$IMAGE" bash -c '
+    set -Eeuo pipefail
+    mkdir -p /tmp/cv-latest-main
+    tar -xf - -C /tmp/cv-latest-main
+    cd /tmp/cv-latest-main
+    echo "[cv test] Source commit: $CV_SOURCE_COMMIT"
+    npm ci
+    npm test
+    node --version
+    python3 --version
+    python3 -m playwright --version
+    python3 tests/e2e/run_browser_tests.py --browser chromium
+    npx playwright test --config=playwright.photo-crop.config.ts
+  '
+  printf '\n[cv test] SUCCESS — GitHub origin/main commit %s passed all suites.\n' "$commit"
+}
+PROJECT_OVERRIDE=""; BROWSER="all"; HEADED=0; SLOW_MO=""; SUITE="unit"
+while (($#)); do
+  case "$1" in
+    --repo|-C) (($# >= 2)) || { err "$1 requires a path"; exit 2; }; PROJECT_OVERRIDE="$2"; shift 2 ;;
+    --browser) (($# >= 2)) || { err "--browser requires chromium, webkit, or all"; exit 2; }; BROWSER="$2"; shift 2 ;;
+    --headed) HEADED=1; shift ;;
+    --slow-mo) (($# >= 2)) || { err "--slow-mo requires milliseconds"; exit 2; }; SLOW_MO="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    --*) err "Unknown option: $1"; usage >&2; exit 2 ;;
+    *) if [[ "$SUITE" == "unit" && "$1" != "unit" ]]; then SUITE="$1"; elif [[ "$SUITE" == "unit" && "$1" == "unit" ]]; then SUITE="unit"; else err "Unexpected argument: $1"; usage >&2; exit 2; fi; shift ;;
+  esac
+done
+case "$BROWSER" in chromium|webkit|all) ;; *) err "Invalid browser: $BROWSER"; exit 2 ;; esac
+if [[ -n "$SLOW_MO" && ! "$SLOW_MO" =~ ^[0-9]+$ ]]; then err "--slow-mo must be a nonnegative integer"; exit 2; fi
+PROJECT_DIR="$(resolve_project)"
+cd "$PROJECT_DIR"
+case "$SUITE" in
+  unit) run_unit ;;
+  e2e) run_e2e ;;
+  photo-crop) run_photo_crop ;;
+  coverage) run_coverage ;;
+  all) run_all ;;
+  latest-main) run_latest_main ;;
+  *) err "Unknown suite: $SUITE"; usage >&2; exit 2 ;;
+esac
+printf '\n[cv test] SUCCESS — suite "%s" completed.\n' "$SUITE"

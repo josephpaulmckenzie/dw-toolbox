@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+archive="${1:-}"
+[[ -n "$archive" && -f "$archive" ]] || { echo "Usage: cv-backup-verify ARCHIVE.tar.gz" >&2; exit 2; }
+echo "Archive integrity:"
+tar -tzf "$archive" >/dev/null
+echo "[OK] gzip/tar index is readable"
+if [[ -f "$archive.sha256" ]]; then
+  archive_dir="$(cd "$(dirname "$archive")" && pwd -P)"
+  archive_name="$(basename "$archive")"
+  (cd "$archive_dir" && shasum -a 256 -c "$archive_name.sha256")
+else
+  echo "[WARN] no adjacent .sha256 file; checksum comparison skipped"
+fi
+echo "Archive verified for readability. A full restore test is still recommended."

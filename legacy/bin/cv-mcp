@@ -1,0 +1,67 @@
+#!/bin/bash
+set -euo pipefail
+
+HOME_DIR="$HOME"
+SERVER="$HOME_DIR/Documents/Code/chatgpt-mac-terminal-mcp/dist/server.js"
+DISCOVERY="$HOME_DIR/bin/discover-code-repos.mjs"
+NODE="$HOME_DIR/.nvm/versions/node/v24.22.0/bin/node"
+TUNNEL="$HOME_DIR/bin/tunnel-client"
+PROFILE="collectors-vault-mac"
+LOG="$HOME_DIR/Library/Logs/chatgpt-mac-terminal-command-center.log"
+
+# Stop existing instances.
+pkill -f '[n]ode .*chatgpt-mac-terminal-mcp/dist/server.js' 2>/dev/null || true
+pkill -f '[t]unnel-client run --profile collectors-vault-mac' 2>/dev/null || true
+sleep 2
+
+# Validate required files.
+for file in "$SERVER" "$NODE" "$TUNNEL" "$DISCOVERY"; do
+    if [[ ! -f "$file" ]]; then
+        echo "ERROR: Required file not found: $file"
+        exit 1
+    fi
+done
+
+mkdir -p "$(dirname "$LOG")"
+touch "$LOG"
+
+# Commands for each tab.
+ALLOWED_REPOS_SHELL="$("$NODE" "$DISCOVERY" --shell-quote)"
+
+SERVER_COMMAND="export REPO=\"$HOME_DIR/Documents/Code/collectors-vault\"; export ALLOWED_REPOS=$ALLOWED_REPOS_SHELL; export ALLOWED_NPM_SCRIPTS=\"build,test,typecheck,bep:sample,bep:run-all\"; export COMMAND_CENTER_LOG=\"$LOG\"; exec \"$NODE\" \"$SERVER\""
+
+TUNNEL_COMMAND="export COMMAND_CENTER_LOG=\"$LOG\"; exec \"$TUNNEL\" run --profile \"$PROFILE\""
+
+LOG_COMMAND="tail -n 100 -F \"$LOG\""
+
+# Open all three tabs in one Terminal window.
+osascript - "$SERVER_COMMAND" "$TUNNEL_COMMAND" "$LOG_COMMAND" <<'APPLESCRIPT'
+on run argv
+    set serverCommand to item 1 of argv
+    set tunnelCommand to item 2 of argv
+    set logCommand to item 3 of argv
+
+    tell application "Terminal"
+        activate
+        do script serverCommand
+        delay 2
+
+        tell application "System Events"
+            keystroke "t" using command down
+        end tell
+        delay 1
+        do script tunnelCommand in selected tab of front window
+
+        tell application "System Events"
+            keystroke "t" using command down
+        end tell
+        delay 1
+        do script logCommand in selected tab of front window
+    end tell
+end run
+APPLESCRIPT
+
+echo "Collectors Vault MCP startup requested."
+echo "Tab 1: MCP server"
+echo "Tab 2: Tunnel"
+echo "Tab 3: Live colored command output"

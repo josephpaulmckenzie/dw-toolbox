@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo "=== DISK SPACE ==="
+df -h /
+echo
+echo "=== LARGE TOP-LEVEL DIRECTORIES IN HOME (depth 1) ==="
+du -sh "$HOME"/* "$HOME"/.[!.]* 2>/dev/null | sort -h | tail -20 || true
+echo
+if command -v docker >/dev/null; then
+  echo "=== DOCKER SPACE ==="
+  docker system df 2>&1 || true
+fi
+echo
+echo "No cleanup performed."

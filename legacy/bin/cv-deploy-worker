@@ -1,0 +1,708 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Account-specific identifiers come from the environment so no AWS account
+# IDs, ARNs, or Cognito identifiers live in the public repository.
+# Required: CV_DEPLOY_ACCOUNT_ID, CV_DEPLOY_SESSION_SECRET_ARN,
+#           CV_DEPLOY_COGNITO_ISSUER_URL, CV_DEPLOY_COGNITO_CLIENT_ID,
+#           CV_DEPLOY_COGNITO_DOMAIN_URL
+# Optional overrides: CV_DEPLOY_REGION, CV_DEPLOY_STACK_NAME,
+#           CV_DEPLOY_ARTIFACT_BUCKET, CV_DEPLOY_ARTIFACT_PREFIX,
+#           CV_DEPLOY_PREPARE_ROLE_ARN, CV_DEPLOY_CHANGE_SET_EXECUTION_ROLE_ARN,
+#           CV_DEPLOY_EXECUTION_ROLE_ARN
+: "${CV_DEPLOY_ACCOUNT_ID:?set CV_DEPLOY_ACCOUNT_ID to the AWS account ID}"
+: "${CV_DEPLOY_SESSION_SECRET_ARN:?set CV_DEPLOY_SESSION_SECRET_ARN}"
+: "${CV_DEPLOY_COGNITO_ISSUER_URL:?set CV_DEPLOY_COGNITO_ISSUER_URL}"
+: "${CV_DEPLOY_COGNITO_CLIENT_ID:?set CV_DEPLOY_COGNITO_CLIENT_ID}"
+: "${CV_DEPLOY_COGNITO_DOMAIN_URL:?set CV_DEPLOY_COGNITO_DOMAIN_URL}"
+
+readonly EXPECTED_ACCOUNT="$CV_DEPLOY_ACCOUNT_ID"
+readonly REGION="${CV_DEPLOY_REGION:-us-east-2}"
+readonly STACK_NAME="${CV_DEPLOY_STACK_NAME:-collectors-vault-staging}"
+readonly ARTIFACT_BUCKET="${CV_DEPLOY_ARTIFACT_BUCKET:-collectors-vault-images-${EXPECTED_ACCOUNT}}"
+readonly ARTIFACT_PREFIX="${CV_DEPLOY_ARTIFACT_PREFIX:-deployment-artifacts/collectors-vault-staging}"
+readonly PREPARE_ROLE_ARN="${CV_DEPLOY_PREPARE_ROLE_ARN:-arn:aws:iam::${EXPECTED_ACCOUNT}:role/CollectorsVaultStagingPrepareRole}"
+readonly CHANGE_SET_EXECUTION_ROLE_ARN="${CV_DEPLOY_CHANGE_SET_EXECUTION_ROLE_ARN:-arn:aws:iam::${EXPECTED_ACCOUNT}:role/CollectorsVaultStagingExecuteRole}"
+readonly EXECUTION_ROLE_ARN="${CV_DEPLOY_EXECUTION_ROLE_ARN:-arn:aws:iam::${EXPECTED_ACCOUNT}:role/CollectorsVaultStagingCloudFormationExecutionRole}"
+readonly SESSION_SECRET_ARN="$CV_DEPLOY_SESSION_SECRET_ARN"
+readonly COGNITO_ISSUER_URL="$CV_DEPLOY_COGNITO_ISSUER_URL"
+readonly COGNITO_CLIENT_ID="$CV_DEPLOY_COGNITO_CLIENT_ID"
+readonly COGNITO_DOMAIN_URL="$CV_DEPLOY_COGNITO_DOMAIN_URL"
+readonly REPO_DIR="${CV_REPO_DIR:-/workspace/collectors-vault}"
+readonly SOURCE_AWS_PROFILE="${CV_SOURCE_AWS_PROFILE:-collectors-vault}"
+readonly SOURCE_HOME="${HOME:-/root}"
+readonly REPORT_DIR="/workspace/cv-deploy-reports"
+
+export AWS_REGION="$REGION"
+export AWS_DEFAULT_REGION="$REGION"
+export AWS_PAGER=""
+export SAM_CLI_TELEMETRY=0
+
+log() { printf '\n[%s] %s\n' "$(date -u '+%H:%M:%S UTC')" "$*"; }
+die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Collector's Vault local staging deployment
+
+Usage:
+  cv-deploy                         Run full verification, build, and prepare a change set
+  cv-deploy --resume CHANGE_SET     Review and execute an existing, prepared change set
+
+The script never executes a change set without an explicit, change-set-specific confirmation.
+It refuses unexpected resource changes, resource removals, and definite replacements.
+EOF
+}
+
+RESUME_CHANGE_SET_NAME=""
+if [[ $# -gt 0 ]]; then
+  if [[ $# -eq 1 && ( "$1" == "--help" || "$1" == "-h" ) ]]; then
+    usage
+    exit 0
+  fi
+  [[ $# -eq 2 && "$1" == "--resume" ]] || { usage; exit 2; }
+  RESUME_CHANGE_SET_NAME="$2"
+  [[ "$RESUME_CHANGE_SET_NAME" =~ ^cv-staging-[0-9]+-[0-9]+$ ]] || die "Invalid change-set name: $RESUME_CHANGE_SET_NAME"
+fi
+
+for command_name in git node npm python3 jq curl aws; do
+  command -v "$command_name" >/dev/null 2>&1 || die "Required command is missing: $command_name"
+done
+SAM_BIN="$(command -v sam || true)"
+[[ -n "$SAM_BIN" ]] || [[ ! -x /root/.local/bin/sam ]] || SAM_BIN="/root/.local/bin/sam"
+[[ -n "$SAM_BIN" ]] || die "AWS SAM CLI is not installed in this container."
+CFN_LINT_BIN="$(command -v cfn-lint || true)"
+[[ -n "$CFN_LINT_BIN" ]] || [[ ! -x /root/.local/bin/cfn-lint ]] || CFN_LINT_BIN="/root/.local/bin/cfn-lint"
+[[ -n "$CFN_LINT_BIN" ]] || die "cfn-lint is not installed in this container."
+
+[[ -d "$REPO_DIR/.git" ]] || die "Repository not found at $REPO_DIR"
+[[ -f "$REPO_DIR/package.json" ]] || die "package.json not found in $REPO_DIR"
+
+printf '\n==============================================\n'
+printf ' COLLECTOR\047S VAULT LOCAL STAGING DEPLOYMENT\n'
+printf '==============================================\n'
+printf 'Stack:  %s\nRegion: %s\n' "$STACK_NAME" "$REGION"
+if [[ -n "$RESUME_CHANGE_SET_NAME" ]]; then
+  printf 'Mode:   Resume existing change set %s\n' "$RESUME_CHANGE_SET_NAME"
+else
+  printf 'Mode:   Full verification, build, package, and change-set review\n'
+fi
+printf '\nNo AWS infrastructure is changed until you enter the exact approval phrase shown by the review.\n'
+
+log "Checking AWS identity and target account"
+export AWS_PROFILE="$SOURCE_AWS_PROFILE"
+IDENTITY_JSON="$(aws sts get-caller-identity --output json)" || die "AWS source credentials are not usable."
+ACCOUNT_ID="$(jq -r '.Account // empty' <<<"$IDENTITY_JSON")"
+[[ "$ACCOUNT_ID" == "$EXPECTED_ACCOUNT" ]] || die "Wrong AWS account. Expected $EXPECTED_ACCOUNT, received ${ACCOUNT_ID:-unknown}."
+printf 'Source identity: %s\n' "$(jq -r '.Arn' <<<"$IDENTITY_JSON")"
+
+ROLE_AWS_HOME=""
+WORKTREE=""
+cleanup() {
+  if [[ -n "${WORKTREE:-}" && -d "$WORKTREE" ]]; then
+    git -C "$REPO_DIR" worktree remove --force "$WORKTREE" >/dev/null 2>&1 || rm -rf "$WORKTREE"
+  fi
+  if [[ -n "${ROLE_AWS_HOME:-}" && -d "$ROLE_AWS_HOME" ]]; then
+    rm -rf "$ROLE_AWS_HOME"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+log "Preparing isolated AWS role profiles and a writable CLI cache"
+SOURCE_CREDENTIALS_FILE="${AWS_SHARED_CREDENTIALS_FILE:-$SOURCE_HOME/.aws/credentials}"
+[[ -r "$SOURCE_CREDENTIALS_FILE" ]] || die "AWS shared credentials file is not readable: $SOURCE_CREDENTIALS_FILE"
+ROLE_AWS_HOME="$(mktemp -d /tmp/cv-deploy-aws-home.XXXXXX)"
+mkdir -p "$ROLE_AWS_HOME/.aws/cli/cache"
+cat > "$ROLE_AWS_HOME/.aws/config" <<EOF
+[profile cv-staging-prepare]
+role_arn = $PREPARE_ROLE_ARN
+source_profile = $SOURCE_AWS_PROFILE
+role_session_name = cv-deploy-prepare
+duration_seconds = 3600
+region = $REGION
+
+[profile cv-staging-execute]
+role_arn = $CHANGE_SET_EXECUTION_ROLE_ARN
+source_profile = $SOURCE_AWS_PROFILE
+role_session_name = cv-deploy-execute
+duration_seconds = 3600
+region = $REGION
+EOF
+export HOME="$ROLE_AWS_HOME"
+export AWS_CONFIG_FILE="$ROLE_AWS_HOME/.aws/config"
+export AWS_SHARED_CREDENTIALS_FILE="$SOURCE_CREDENTIALS_FILE"
+export AWS_SDK_LOAD_CONFIG=1
+chmod 0600 "$ROLE_AWS_HOME/.aws/config"
+
+log "Preflighting the dedicated staging preparation role"
+export AWS_PROFILE="cv-staging-prepare"
+PREPARE_IDENTITY_JSON="$(aws sts get-caller-identity --output json)" || die "Could not assume $PREPARE_ROLE_ARN. Check its trust policy."
+PREPARE_IDENTITY_ARN="$(jq -r '.Arn // empty' <<<"$PREPARE_IDENTITY_JSON")"
+[[ "$PREPARE_IDENTITY_ARN" == arn:aws:sts::${EXPECTED_ACCOUNT}:assumed-role/CollectorsVaultStagingPrepareRole/* ]] || die "Unexpected preparation identity: ${PREPARE_IDENTITY_ARN:-unknown}"
+printf 'Preparation role: %s\n' "$PREPARE_IDENTITY_ARN"
+
+log "Preflighting the dedicated change-set execution role"
+export AWS_PROFILE="cv-staging-execute"
+EXECUTE_IDENTITY_JSON="$(aws sts get-caller-identity --output json)" || die "Could not assume $CHANGE_SET_EXECUTION_ROLE_ARN. Check its trust policy."
+EXECUTE_ROLE_ARN="$(jq -r '.Arn // empty' <<<"$EXECUTE_IDENTITY_JSON")"
+[[ "$EXECUTE_ROLE_ARN" == arn:aws:sts::${EXPECTED_ACCOUNT}:assumed-role/CollectorsVaultStagingExecuteRole/* ]] || die "Unexpected execution identity: ${EXECUTE_ROLE_ARN:-unknown}"
+printf 'Change-set execution role: %s\n' "$EXECUTE_ROLE_ARN"
+export AWS_PROFILE="cv-staging-prepare"
+
+if [[ -z "$RESUME_CHANGE_SET_NAME" ]]; then
+  log "Fetching the exact current origin/main commit"
+  git -C "$REPO_DIR" fetch --prune origin main
+  COMMIT="$(git -C "$REPO_DIR" rev-parse --verify 'origin/main^{commit}')"
+  SHORT_SHA="${COMMIT:0:12}"
+  printf 'Release commit: %s\n' "$COMMIT"
+  printf 'Commit subject: %s\n' "$(git -C "$REPO_DIR" show -s --format=%s "$COMMIT")"
+
+  WORKTREE="$(mktemp -d /tmp/cv-deploy-worktree.XXXXXX)"
+  rmdir "$WORKTREE"
+  git -C "$REPO_DIR" worktree add --detach "$WORKTREE" "$COMMIT"
+  cd "$WORKTREE"
+
+  log "Installing locked Node dependencies"
+  npm ci
+
+  log "Running TypeScript validation and complete Vitest suite"
+  npm run check
+
+  log "Running Chromium and WebKit browser end-to-end tests"
+  python3 tests/e2e/run_browser_tests.py --browser all
+
+  log "Building generated references and the production Lambda package"
+  npm run build:lambda-web
+  [[ -f .lambda-web/dist/server.js ]] || die "Lambda web handler was not generated."
+  [[ -f .lambda-web/dist/images/imageCleanupWorker.js ]] || die "Lambda cleanup handler artifact is missing at dist/images/imageCleanupWorker.js. No worker source is modified by this check."
+
+  log "Checking browser JavaScript syntax"
+  for js_file in \
+    public/app.js \
+    public/offlineCatalog.js \
+    public/pwa.js \
+    public/service-worker.js \
+    public/catalogFilters.js \
+    public/coinYearReference.js \
+    public/coinSubtypeReference.js; do
+    node --check "$js_file"
+  done
+
+  git diff --check
+  git diff --exit-code || die "The build changed tracked generated files. Review generated-file differences before deployment."
+
+  log "Validating and linting the staging SAM template"
+  "$SAM_BIN" validate --lint --template-file infrastructure/collectors-vault-staging-template.yaml
+  "$CFN_LINT_BIN" infrastructure/collectors-vault-staging-template.yaml
+
+  log "Building the SAM application for Lambda"
+  "$SAM_BIN" build --template-file infrastructure/collectors-vault-staging-template.yaml
+
+  log "Inspecting the existing CloudFormation stack state"
+  STACK_JSON=""
+  STACK_STATUS="MISSING"
+  if STACK_JSON="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --output json 2>/tmp/cv-deploy-describe-stacks.err)"; then
+    STACK_STATUS="$(jq -r '.Stacks[0].StackStatus // empty' <<<"$STACK_JSON")"
+  else
+    if grep -Fq '(ValidationError)' /tmp/cv-deploy-describe-stacks.err && grep -Fqi 'does not exist' /tmp/cv-deploy-describe-stacks.err; then
+      STACK_STATUS="MISSING"
+    else
+      cat /tmp/cv-deploy-describe-stacks.err >&2
+      die "Could not safely determine the CloudFormation stack state."
+    fi
+  fi
+
+  case "$STACK_STATUS" in
+    MISSING|REVIEW_IN_PROGRESS)
+      CHANGE_SET_TYPE="CREATE"
+      APP_BASE_URL_VALUE="https://pending.invalid"
+      if [[ -n "${APP_BASE_URL:-}" && "$APP_BASE_URL" != "$APP_BASE_URL_VALUE" ]]; then
+        die "A first stack creation must use https://pending.invalid. After creation, register the ApiBaseUrl with Cognito and run cv-deploy again with APP_BASE_URL set to that origin."
+      fi
+      ;;
+    CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE|IMPORT_COMPLETE)
+      CHANGE_SET_TYPE="UPDATE"
+      APP_BASE_URL_VALUE="${APP_BASE_URL:-$(jq -r '.Stacks[0].Outputs[]? | select(.OutputKey == "ApiBaseUrl") | .OutputValue' <<<"$STACK_JSON" | head -n 1)}"
+      [[ -n "$APP_BASE_URL_VALUE" ]] || die "The stack has no ApiBaseUrl output. Set APP_BASE_URL to the verified HTTPS API origin."
+      [[ "$APP_BASE_URL_VALUE" != "https://pending.invalid" ]] || die "The placeholder URL is invalid for an UPDATE."
+      ;;
+    *)
+      die "Refusing to deploy while stack status is '$STACK_STATUS'. Resolve this CloudFormation state first."
+      ;;
+  esac
+  printf 'CloudFormation stack status: %s\n' "$STACK_STATUS"
+  printf 'Change set type:             %s\n' "$CHANGE_SET_TYPE"
+  printf 'AppBaseUrl parameter:        %s\n' "$APP_BASE_URL_VALUE"
+
+  node --input-type=module - "$APP_BASE_URL_VALUE" <<'NODE'
+const value = process.argv[2] ?? '';
+let url;
+try { url = new URL(value); } catch {
+  console.error('Invalid AppBaseUrl: expected a valid HTTPS origin.');
+  process.exit(1);
+}
+const labels = url.hostname.split('.');
+const validHostname = labels.length >= 2
+  && url.hostname.length <= 253
+  && labels.every((label) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+const validOriginText = value === url.origin || value === `${url.origin}/`;
+if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash || !validHostname || !validOriginText) {
+  console.error('Invalid AppBaseUrl: use an HTTPS DNS origin with no credentials, path, query, or fragment.');
+  process.exit(1);
+}
+NODE
+
+  log "Packaging Lambda artifacts in the existing S3 artifact bucket"
+  "$SAM_BIN" package \
+    --template-file .aws-sam/build/template.yaml \
+    --s3-bucket "$ARTIFACT_BUCKET" \
+    --s3-prefix "$ARTIFACT_PREFIX" \
+    --output-template-file packaged-template.yaml
+  TEMPLATE_BYTES="$(wc -c < packaged-template.yaml | tr -d ' ')"
+  printf 'Packaged CloudFormation template: %s bytes\n' "$TEMPLATE_BYTES"
+  (( TEMPLATE_BYTES <= 51200 )) || die "Packaged template exceeds CloudFormation's 51,200-byte inline limit."
+
+  CHANGE_SET_NAME="cv-staging-$(date -u '+%s')-$$"
+  log "Creating the CloudFormation change set (this does not execute it)"
+  CHANGE_SET_ID="$(aws cloudformation create-change-set \
+    --stack-name "$STACK_NAME" \
+    --change-set-name "$CHANGE_SET_NAME" \
+    --change-set-type "$CHANGE_SET_TYPE" \
+    --description "Collector's Vault staging release from commit $SHORT_SHA" \
+    --template-body file://packaged-template.yaml \
+    --capabilities CAPABILITY_NAMED_IAM \
+    --role-arn "$EXECUTION_ROLE_ARN" \
+    --parameters \
+      "ParameterKey=CognitoIssuerUrl,ParameterValue=$COGNITO_ISSUER_URL" \
+      "ParameterKey=CognitoClientId,ParameterValue=$COGNITO_CLIENT_ID" \
+      "ParameterKey=CognitoDomainUrl,ParameterValue=$COGNITO_DOMAIN_URL" \
+      "ParameterKey=SessionSecretArn,ParameterValue=$SESSION_SECRET_ARN" \
+      "ParameterKey=ExistingImageBucketName,ParameterValue=$ARTIFACT_BUCKET" \
+      "ParameterKey=AppBaseUrl,ParameterValue=$APP_BASE_URL_VALUE" \
+      'ParameterKey=CognitoAdminGroup,ParameterValue=Admins' \
+    --tags \
+      Key=Application,Value=collectors-vault \
+      Key=Environment,Value=staging \
+      Key=ManagedBy,Value=cloudformation \
+    --region "$REGION" \
+    --query Id \
+    --output text)"
+  [[ -n "$CHANGE_SET_ID" && "$CHANGE_SET_ID" != "None" ]] || die "AWS did not return a CloudFormation change-set ID."
+else
+  CHANGE_SET_NAME="$RESUME_CHANGE_SET_NAME"
+  log "Loading the previously prepared change set: $CHANGE_SET_NAME"
+fi
+
+log "Waiting for and retrieving the full change-set property review"
+if [[ -z "$RESUME_CHANGE_SET_NAME" ]]; then
+  if ! aws cloudformation wait change-set-create-complete --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_ID" --region "$REGION"; then
+    printf 'Change-set waiter returned non-zero; inspecting the final CloudFormation status.\n'
+  fi
+else
+  CHANGE_SET_ID="$(aws cloudformation describe-change-set --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_NAME" --region "$REGION" --query ChangeSetId --output text)"
+  [[ -n "$CHANGE_SET_ID" && "$CHANGE_SET_ID" != "None" ]] || die "Could not resolve the requested pending change-set ID."
+fi
+
+REVIEW_JSON="$(aws cloudformation describe-change-set \
+  --stack-name "$STACK_NAME" \
+  --change-set-name "$CHANGE_SET_ID" \
+  --include-property-values \
+  --region "$REGION" \
+  --output json)"
+STATUS="$(jq -r '.Status // empty' <<<"$REVIEW_JSON")"
+REASON="$(jq -r '.StatusReason // ""' <<<"$REVIEW_JSON")"
+if [[ "$STATUS" == "FAILED" ]]; then
+  if [[ "$REASON" == *"didn't contain changes"* || "$REASON" == *"No updates are to be performed"* ]]; then
+    printf '\nNo infrastructure changes are required. Nothing was deployed.\n'
+    exit 0
+  fi
+  printf '%s\n' "$REVIEW_JSON" | jq '{Status, StatusReason, ExecutionStatus}'
+  die "CloudFormation could not create or retrieve a usable change set."
+fi
+[[ "$STATUS" == "CREATE_COMPLETE" ]] || die "Unexpected change-set status: ${STATUS:-unknown}. Nothing was deployed."
+[[ "$(jq -r '.ExecutionStatus // empty' <<<"$REVIEW_JSON")" == "AVAILABLE" ]] || die "Change set is not available for execution."
+[[ "$(jq -r '.StackName // empty' <<<"$REVIEW_JSON")" == "$STACK_NAME" ]] || die "Change set targets an unexpected stack."
+if [[ -n "$RESUME_CHANGE_SET_NAME" ]]; then
+  [[ "$(jq -r '.ChangeSetName // empty' <<<"$REVIEW_JSON")" == "$RESUME_CHANGE_SET_NAME" ]] || die "AWS returned a different change-set name."
+  RESUME_STACK_JSON="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --output json)"
+  RESUME_STACK_STATUS="$(jq -r '.Stacks[0].StackStatus // empty' <<<"$RESUME_STACK_JSON")"
+  case "$RESUME_STACK_STATUS" in
+    REVIEW_IN_PROGRESS)
+      CHANGE_SET_TYPE="CREATE"
+      APP_BASE_URL_VALUE="https://pending.invalid"
+      ;;
+    CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE|IMPORT_COMPLETE)
+      CHANGE_SET_TYPE="UPDATE"
+      APP_BASE_URL_VALUE="$(jq -r '.Stacks[0].Outputs[]? | select(.OutputKey == "ApiBaseUrl") | .OutputValue' <<<"$RESUME_STACK_JSON" | head -n 1)"
+      [[ -n "$APP_BASE_URL_VALUE" ]] || die "The existing stack has no ApiBaseUrl output; refusing to resume this change set."
+      ;;
+    *) die "Cannot safely resume from CloudFormation stack status: ${RESUME_STACK_STATUS:-unknown}." ;;
+  esac
+fi
+CHANGE_SET_NAME="$(jq -r '.ChangeSetName' <<<"$REVIEW_JSON")"
+CHANGE_SET_ID="$(jq -r '.ChangeSetId // .Id // empty' <<<"$REVIEW_JSON")"
+[[ -n "$CHANGE_SET_ID" ]] || die "Change set identifier was missing from the AWS response."
+
+mkdir -p "$REPORT_DIR"
+REPORT_FILE="$REPORT_DIR/${CHANGE_SET_NAME}.json"
+REVIEW_FILE="$REPORT_DIR/${CHANGE_SET_NAME}.review.txt"
+printf '%s\n' "$REVIEW_JSON" > "$REPORT_FILE"
+
+python3 - "$REPORT_FILE" "$REVIEW_FILE" "$CHANGE_SET_TYPE" "$APP_BASE_URL_VALUE" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+report_path = Path(sys.argv[1])
+review_path = Path(sys.argv[2])
+change_set_type = sys.argv[3]
+expected_app_base_url = sys.argv[4]
+data = json.loads(report_path.read_text())
+changes = data.get("Changes") or []
+
+allowed_update_resources = {
+    "CleanupFunction": "AWS::Lambda::Function",
+    "WebApiInvokePermission": "AWS::Lambda::Permission",
+    "WebExecutionRole": "AWS::IAM::Role",
+    "WebFunction": "AWS::Lambda::Function",
+}
+
+allowed_update_add_resources = {
+    "VaultShareTable": "AWS::DynamoDB::Table",
+}
+problems = []
+conditional = []
+lines = []
+lines.append("CLOUDFormation CHANGE-SET REVIEW")
+lines.append(f"Stack: {data.get('StackName', '?')}")
+lines.append(f"Change set: {data.get('ChangeSetName', '?')}")
+lines.append(f"Description: {data.get('Description') or '(not recorded on this pre-existing change set)'}")
+lines.append(f"Type: {change_set_type}")
+lines.append(f"AppBaseUrl: {expected_app_base_url}")
+lines.append("")
+lines.append("RESOURCE CHANGES")
+
+if not changes:
+    problems.append("The change set contains no resource changes but is marked CREATE_COMPLETE.")
+
+expected_stack_prefix = "arn:aws:cloudformation:${REGION}:${EXPECTED_ACCOUNT}:stack/${STACK_NAME}/"
+stack_id = data.get("StackId", "")
+if not stack_id.startswith(expected_stack_prefix):
+    problems.append("Change set StackId does not match the expected staging stack in account ${EXPECTED_ACCOUNT}, region us-east-2.")
+
+parameters = {p.get("ParameterKey"): p.get("ParameterValue") for p in (data.get("Parameters") or [])}
+expected_parameters = {
+    "CognitoIssuerUrl": "${COGNITO_ISSUER_URL}",
+    "CognitoClientId": "${COGNITO_CLIENT_ID}",
+    "CognitoDomainUrl": "${COGNITO_DOMAIN_URL}",
+    "SessionSecretArn": "${SESSION_SECRET_ARN}",
+    "ExistingImageBucketName": "collectors-vault-images-${EXPECTED_ACCOUNT}",
+    "AppBaseUrl": expected_app_base_url,
+    "CognitoAdminGroup": "Admins",
+}
+for key, expected in expected_parameters.items():
+    actual = parameters.get(key)
+    if actual != expected:
+        problems.append(f"Unexpected or missing stack parameter {key}: expected {expected!r}, received {actual!r}.")
+
+for item in changes:
+    rc = item.get("ResourceChange") or {}
+    logical_id = rc.get("LogicalResourceId", "?")
+    resource_type = rc.get("ResourceType", "?")
+    action = rc.get("Action", "?")
+    replacement = rc.get("Replacement", "N/A")
+    lines.append(f"- {action} {logical_id} [{resource_type}], replacement={replacement}")
+
+    if change_set_type == "UPDATE":
+        if action == "Add":
+            expected_type = allowed_update_add_resources.get(logical_id)
+            if expected_type is None:
+                problems.append(f"Unexpected UPDATE addition: {logical_id} ({resource_type}). This is outside the approved staging deployment scope.")
+            elif resource_type != expected_type:
+                problems.append(f"Unexpected resource type for UPDATE addition {logical_id}: {resource_type}; expected {expected_type}.")
+        elif action == "Modify":
+            expected_type = allowed_update_resources.get(logical_id)
+            if expected_type is None:
+                problems.append(f"Unexpected UPDATE resource: {logical_id} ({resource_type}). This is outside the approved staging deployment scope.")
+            elif resource_type != expected_type:
+                problems.append(f"Unexpected resource type for {logical_id}: {resource_type}; expected {expected_type}.")
+        else:
+            problems.append(f"Unexpected action for UPDATE resource {logical_id}: {action}.")
+
+    if action in {"Remove", "Delete"}:
+        problems.append(f"Resource removal detected: {logical_id}.")
+    if replacement == "True":
+        problems.append(f"Definite resource replacement detected: {logical_id}.")
+    if replacement == "Conditional":
+        if logical_id != "WebApiInvokePermission":
+            problems.append(f"Conditional replacement is not expected for {logical_id}.")
+        else:
+            conditional.append(logical_id)
+            matching_details = [
+                d for d in (rc.get("Details") or [])
+                if ((d.get("Target") or {}).get("Name") == "FunctionName"
+                    or (d.get("Target") or {}).get("Path") == "/Properties/FunctionName")
+            ]
+            if not matching_details:
+                problems.append("WebApiInvokePermission is marked for conditional replacement, but its FunctionName property details are missing.")
+            else:
+                causes = {d.get("CausingEntity") for d in matching_details}
+                recreations = {(d.get("Target") or {}).get("RequiresRecreation") for d in matching_details}
+                if causes != {"WebFunction.Arn"}:
+                    problems.append("WebApiInvokePermission conditional replacement is not exclusively caused by the expected WebFunction.Arn reference.")
+                if recreations != {"Always"}:
+                    problems.append("WebApiInvokePermission FunctionName recreation metadata is not the expected Always value.")
+            before_raw = rc.get("BeforeContext")
+            after_raw = rc.get("AfterContext")
+            try:
+                before_context = json.loads(before_raw) if isinstance(before_raw, str) else before_raw
+                after_context = json.loads(after_raw) if isinstance(after_raw, str) else after_raw
+                before_function = ((before_context or {}).get("Properties") or {}).get("FunctionName")
+                after_function = ((after_context or {}).get("Properties") or {}).get("FunctionName")
+                if before_function and after_function and before_function != after_function:
+                    problems.append("WebApiInvokePermission FunctionName target changes between before and after contexts; conditional recreation needs manual investigation.")
+            except (json.JSONDecodeError, TypeError):
+                problems.append("Could not parse WebApiInvokePermission before/after contexts for the conditional replacement review.")
+
+    details = rc.get("Details") or []
+    for detail in details:
+        target = detail.get("Target") or {}
+        path = target.get("Path") or target.get("Name") or "unknown property"
+        before = target.get("BeforeValue")
+        after = target.get("AfterValue")
+        recreation = target.get("RequiresRecreation", "unknown")
+        lines.append(f"    Property: {path} (recreation={recreation})")
+        if before is not None or after is not None:
+            before_text = str(before).replace("\n", " ")
+            after_text = str(after).replace("\n", " ")
+            if len(before_text) > 300:
+                before_text = before_text[:297] + "..."
+            if len(after_text) > 300:
+                after_text = after_text[:297] + "..."
+            lines.append(f"      Before: {before_text}")
+            lines.append(f"      After:  {after_text}")
+        if rc.get("Replacement") == "Conditional":
+            lines.append(f"      Change source: {detail.get('ChangeSource', 'unknown')}; causing entity: {detail.get('CausingEntity', 'unknown')}")
+
+    if logical_id == "CleanupFunction":
+        handler_diffs = [
+            d for d in details
+            if ((d.get("Target") or {}).get("Path") == "/Properties/Handler"
+                or (d.get("Target") or {}).get("Name") == "Handler")
+        ]
+        if handler_diffs:
+            target = handler_diffs[0].get("Target") or {}
+            if target.get("AfterValue") != "dist/images/imageCleanupWorker.handler":
+                problems.append("CleanupFunction handler does not point to the compiled module path expected by this release.")
+            if target.get("RequiresRecreation") not in {"Never", None}:
+                problems.append("CleanupFunction handler change unexpectedly requires recreation.")
+
+    if logical_id == "WebExecutionRole":
+        def parse_context(name):
+            raw = rc.get(name)
+            if isinstance(raw, str):
+                try:
+                    return json.loads(raw)
+                except json.JSONDecodeError:
+                    return None
+            return raw if isinstance(raw, dict) else None
+
+        before_context = parse_context("BeforeContext") or {}
+        after_context = parse_context("AfterContext") or {}
+        before_props = before_context.get("Properties") or {}
+        after_props = after_context.get("Properties") or {}
+        if change_set_type == "UPDATE" and (not before_props or not after_props):
+            problems.append("Could not inspect WebExecutionRole before/after properties; refusing to approve an opaque IAM policy change.")
+        if before_props and after_props:
+            if before_props.get("RoleName") != after_props.get("RoleName"):
+                problems.append("WebExecutionRole RoleName changes; refusing an unexpected role identity change.")
+            if before_props.get("PermissionsBoundary") != after_props.get("PermissionsBoundary"):
+                problems.append("WebExecutionRole permissions boundary changes; refusing to alter the existing boundary.")
+            policies = after_props.get("Policies") or []
+            policy_docs = [p.get("PolicyDocument") or {} for p in policies]
+            statements = [s for doc in policy_docs for s in (doc.get("Statement") or [])]
+            flat_actions = []
+            for statement in statements:
+                action = statement.get("Action", [])
+                flat_actions.extend(action if isinstance(action, list) else [action])
+            if "dynamodb:TransactWriteItems" in flat_actions:
+                problems.append("WebExecutionRole still contains the invalid dynamodb:TransactWriteItems action.")
+            def resources_for(statement):
+                value = statement.get("Resource", [])
+                return value if isinstance(value, list) else [value]
+
+            def actions_for(statement):
+                value = statement.get("Action", [])
+                return value if isinstance(value, list) else [value]
+
+            catalog_read = any(
+                {"dynamodb:GetItem", "dynamodb:Query"}.issubset(set(actions_for(s)))
+                and any("CatalogTable" in resource for resource in resources_for(s))
+                for s in statements
+            )
+            transactional = any(
+                {"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"}.issubset(set(actions_for(s)))
+                and any("CatalogTable" in resource for resource in resources_for(s))
+                and (s.get("Condition", {}).get("ForAnyValue:StringEquals", {}).get("dynamodb:EnclosingOperation") in ("TransactWriteItems", ["TransactWriteItems"]))
+                for s in statements
+            )
+            rate_limit_read = any(
+                "dynamodb:GetItem" in actions_for(s)
+                and any("RateLimitTable" in resource for resource in resources_for(s))
+                for s in statements
+            )
+
+            unresolved_share_resource = "{{changeSet:KNOWN_AFTER_APPLY}}"
+            share_table_access = [
+                s for s in statements
+                if set(actions_for(s)) == {
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:UpdateItem",
+                }
+                and resources_for(s) == [unresolved_share_resource]
+                and s.get("Effect") == "Allow"
+            ]
+            share_owner_index_query = [
+                s for s in statements
+                if set(actions_for(s)) == {"dynamodb:Query"}
+                and resources_for(s) == [unresolved_share_resource]
+                and s.get("Effect") == "Allow"
+            ]
+            unresolved_share_statements = [
+                s for s in statements
+                if unresolved_share_resource in resources_for(s)
+            ]
+
+            if len(share_table_access) != 1:
+                problems.append("WebExecutionRole must contain exactly one Allow statement with only GetItem, PutItem, and UpdateItem on the new VaultShareTable resource.")
+            if len(share_owner_index_query) != 1:
+                problems.append("WebExecutionRole must contain exactly one Allow statement with only Query on the new VaultShareTable OwnerIndex resource.")
+            if len(unresolved_share_statements) != 2:
+                problems.append("WebExecutionRole contains unexpected or missing unresolved VaultShareTable resource references.")
+
+            for statement in statements:
+                if any(action.startswith("dynamodb:") for action in actions_for(statement)):
+                    if any(resource == "*" or "*" in resource for resource in resources_for(statement)):
+                        problems.append("WebExecutionRole contains a wildcard DynamoDB resource permission.")
+                        break
+
+            if not catalog_read:
+                problems.append("WebExecutionRole does not contain the expected CatalogTable GetItem and Query permissions.")
+            if not transactional:
+                problems.append("WebExecutionRole does not contain the expected transaction-scoped catalog write permission.")
+            if not rate_limit_read:
+                problems.append("WebExecutionRole does not contain the expected RateLimitTable GetItem permission.")
+
+lines.append("")
+lines.append("SAFETY SUMMARY")
+if change_set_type == "UPDATE":
+    lines.append("- UPDATE permits Modify only for the four reviewed Lambda/API/IAM logical resources.")
+    lines.append("- The sole permitted Add is VaultShareTable (AWS::DynamoDB::Table).")
+    lines.append("- All other additions, modifications, removals, deletions, and definite replacements remain blocked.")
+else:
+    lines.append("- This is a first CREATE; all proposed resource creations require review before approval.")
+if conditional:
+    lines.append("- CONDITIONAL REPLACEMENT: WebApiInvokePermission. CloudFormation may recreate this API Gateway-to-Lambda permission; the WebFunction itself is separately checked for definite replacement.")
+else:
+    lines.append("- No conditional replacements reported.")
+if any((item.get("ResourceChange") or {}).get("Replacement") == "True" for item in changes):
+    lines.append("- DEFINITE REPLACEMENT DETECTED: execution is blocked.")
+if any((item.get("ResourceChange") or {}).get("Action") in {"Remove", "Delete"} for item in changes):
+    lines.append("- RESOURCE REMOVAL DETECTED: execution is blocked.")
+
+if problems:
+    lines.append("")
+    lines.append("BLOCKING ISSUES")
+    lines.extend(f"- {problem}" for problem in problems)
+
+review_path.write_text("\n".join(lines) + "\n")
+print("\n".join(lines))
+if problems:
+    print("\nReview gate failed. The change set remains unexecuted.", file=sys.stderr)
+    sys.exit(3)
+PY
+
+HAS_CONDITIONAL="$(jq -r 'any(.Changes[]?; .ResourceChange.Replacement == "Conditional")' <<<"$REVIEW_JSON")"
+HAS_DESTRUCTIVE="$(jq -r 'any(.Changes[]?; .ResourceChange.Action == "Remove" or .ResourceChange.Action == "Delete" or .ResourceChange.Replacement == "True")' <<<"$REVIEW_JSON")"
+[[ "$HAS_DESTRUCTIVE" == "false" ]] || die "The change set contains a removal or definite replacement. It has not been executed."
+
+printf '\n==============================================\n'
+printf ' AUTOMATED CHANGE-SET REVIEW COMPLETE\n'
+printf '==============================================\n'
+printf 'JSON report: %s\n' "$REPORT_FILE"
+printf 'Text report: %s\n' "$REVIEW_FILE"
+if [[ "$HAS_CONDITIONAL" == "true" ]]; then
+  printf '\nRisk notice: CloudFormation reports a CONDITIONAL replacement for WebApiInvokePermission.\n'
+  printf 'No definite Lambda function replacement or resource deletion is present.\n'
+fi
+printf '\nNothing has been deployed yet.\n'
+EXPECTED_APPROVAL="DEPLOY $STACK_NAME $CHANGE_SET_NAME"
+printf 'To execute this exact reviewed change set, type:\n%s\n> ' "$EXPECTED_APPROVAL"
+read -r APPROVAL
+[[ "$APPROVAL" == "$EXPECTED_APPROVAL" ]] || die "Approval did not match this exact change set. It remains unexecuted."
+
+log "Switching to the dedicated staging change-set execution role"
+export AWS_PROFILE="cv-staging-execute"
+EXECUTE_IDENTITY_JSON="$(aws sts get-caller-identity --output json)" || die "Could not assume $CHANGE_SET_EXECUTION_ROLE_ARN."
+EXECUTE_ROLE_ARN="$(jq -r '.Arn // empty' <<<"$EXECUTE_IDENTITY_JSON")"
+[[ "$EXECUTE_ROLE_ARN" == arn:aws:sts::${EXPECTED_ACCOUNT}:assumed-role/CollectorsVaultStagingExecuteRole/* ]] || die "Unexpected execution identity: ${EXECUTE_ROLE_ARN:-unknown}"
+printf 'Execution identity: %s\n' "$EXECUTE_ROLE_ARN"
+
+log "Revalidating the stack and exact change-set identity before execution"
+LATEST_STACK_JSON="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --output json)"
+LATEST_STACK_ID="$(jq -r '.Stacks[0].StackId // empty' <<<"$LATEST_STACK_JSON")"
+EXPECTED_STACK_ID="$(jq -r '.StackId // empty' <<<"$REVIEW_JSON")"
+[[ -n "$LATEST_STACK_ID" && "$LATEST_STACK_ID" == "$EXPECTED_STACK_ID" ]] || die "The target stack identity changed after review. Refusing execution."
+LATEST_JSON="$(aws cloudformation describe-change-set --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_ID" --region "$REGION" --output json)"
+jq -e \
+  --arg expected_name "$CHANGE_SET_NAME" \
+  --arg expected_stack "$STACK_NAME" \
+  --arg expected_change_set_id "$CHANGE_SET_ID" \
+  --arg expected_id "$EXPECTED_STACK_ID" \
+  '
+    .ChangeSetName == $expected_name
+    and .ChangeSetId == $expected_change_set_id
+    and .StackName == $expected_stack
+    and .StackId == $expected_id
+    and .Status == "CREATE_COMPLETE"
+    and .ExecutionStatus == "AVAILABLE"
+  ' <<<"$LATEST_JSON" >/dev/null || die "The change set identity or availability changed after review. Refusing execution."
+
+log "Executing the explicitly approved CloudFormation change set"
+aws cloudformation execute-change-set --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_ID" --region "$REGION"
+
+log "Waiting for CloudFormation stack completion"
+if [[ "$CHANGE_SET_TYPE" == "CREATE" ]]; then
+  aws cloudformation wait stack-create-complete --stack-name "$STACK_NAME" --region "$REGION"
+else
+  aws cloudformation wait stack-update-complete --stack-name "$STACK_NAME" --region "$REGION"
+fi
+
+FINAL_STACK_JSON="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --output json)"
+FINAL_STATUS="$(jq -r '.Stacks[0].StackStatus // empty' <<<"$FINAL_STACK_JSON")"
+[[ "$FINAL_STATUS" == "CREATE_COMPLETE" || "$FINAL_STATUS" == "UPDATE_COMPLETE" ]] || die "CloudFormation finished in unexpected status: ${FINAL_STATUS:-unknown}. Review stack events."
+API_BASE_URL="$(jq -r '.Stacks[0].Outputs[]? | select(.OutputKey == "ApiBaseUrl") | .OutputValue' <<<"$FINAL_STACK_JSON" | head -n 1)"
+[[ -n "$API_BASE_URL" ]] || die "Stack completed, but ApiBaseUrl output was not present."
+
+log "Checking the deployed public health endpoint"
+HEALTH_JSON="$(curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-connrefused "$API_BASE_URL/health")" || die "Stack deployed, but the health endpoint could not be reached. API: $API_BASE_URL"
+printf '%s\n' "$HEALTH_JSON" | jq .
+[[ "$(jq -r '.status // empty' <<<"$HEALTH_JSON")" == "ok" ]] || die "Health endpoint responded, but status was not 'ok'."
+
+printf '\n==============================================\n'
+printf ' STAGING DEPLOYMENT SUCCEEDED\n'
+printf '==============================================\n'
+printf 'Stack:      %s\n' "$STACK_NAME"
+printf 'Status:     %s\n' "$FINAL_STATUS"
+printf 'API URL:    %s\n' "$API_BASE_URL"
+printf 'Health:     %s/health\n' "$API_BASE_URL"
+printf 'Review:     %s\n' "$REVIEW_FILE"
+if [[ "$CHANGE_SET_TYPE" == "CREATE" ]]; then
+  printf '\nFIRST-CREATE FOLLOW-UP REQUIRED:\n'
+  printf '1. Confirm Cognito allowed callback URL includes %s/auth/callback\n' "$API_BASE_URL"
+  printf '2. Confirm Cognito allowed sign-out URL includes %s\n' "$API_BASE_URL"
+  printf '3. Run the next update with APP_BASE_URL=%s cv-deploy\n' "$API_BASE_URL"
+fi

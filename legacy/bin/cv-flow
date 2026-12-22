@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="1.0.0"
+ROOT="${CV_PROJECT_ROOT:-}"
+if [[ -z "$ROOT" ]]; then
+  ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+fi
+cd "$ROOT"
+
+usage() {
+  cat <<'EOF'
+cv-flow — guarded development workflow for Collector's Vault
+
+Usage:
+  cv-flow start "mission description"
+  cv-flow verify
+  cv-flow review
+  cv-flow finish
+  cv-flow release
+  cv-flow help
+
+Safety:
+  • start refuses to create a branch when the working tree is dirty.
+  • finish asks before commit/push/PR operations.
+  • release requires explicit confirmation before any deployment action.
+EOF
+}
+
+confirm() {
+  local prompt="${1:-Continue?}"
+  read -r -p "$prompt [y/N] " answer
+  [[ "$answer" == "y" || "$answer" == "Y" || "$answer" == "yes" || "$answer" == "YES" ]]
+}
+
+slugify() {
+  local input="$1"
+  input="$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]')"
+  input="$(printf '%s' "$input" | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+  printf '%s' "$input"
+}
+
+has_script() {
+  node -e 'const p=require("./package.json"); process.exit(p.scripts && p.scripts[process.argv[1]] ? 0 : 1)' "$1" >/dev/null 2>&1
+}
+
+run_script() {
+  local name="$1"
+  if has_script "$name"; then
+    echo
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "▶ npm run $name"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    npm run "$name"
+  else
+    echo "↷ Skipping: package script '$name' is not defined."
+  fi
+}
+
+cmd_start() {
+  local mission="${*:-}"
+  if [[ -z "$mission" ]]; then
+    echo "Usage: cv-flow start \"mission description\"" >&2
+    exit 2
+  fi
+
+  echo "CV FLOW — START"
+  echo "Project: $ROOT"
+  git status --short
+  if [[ -n "$(git status --porcelain)" ]]; then
+    echo "ERROR: Working tree is dirty. Commit, stash, or otherwise resolve changes before starting a new mission." >&2
+    exit 1
+  fi
+
+  local current
+  current="$(git branch --show-current)"
+  if [[ "$current" == "main" || "$current" == "master" ]]; then
+    local slug
+    slug="$(slugify "$mission")"
+    if [[ -z "$slug" ]]; then slug="mission-$(date +%Y%m%d-%H%M%S)"; fi
+    local branch="feature/$slug"
+    if git show-ref --verify --quiet "refs/heads/$branch"; then
+      echo "Branch already exists: $branch"
+      echo "Switching to existing branch."
+      git switch "$branch"
+    else
+      git switch -c "$branch"
+    fi
+  else
+    echo "Already on branch '$current'; keeping it."
+  fi
+
+  echo
+  echo "MISSION: $mission"
+  echo
+  echo "Baseline:"
+  git status --short --branch
+  echo "Node: $(node --version 2>/dev/null || echo 'not installed')"
+  echo "npm:  $(npm --version 2>/dev/null || echo 'not installed')"
+  if [[ -f .nvmrc ]]; then echo "Pinned Node: $(cat .nvmrc)"; fi
+  if [[ -d node_modules ]]; then echo "Dependencies: installed"; else echo "Dependencies: missing"; fi
+  echo
+  echo "Next: cv-flow verify"
+}
+
+cmd_verify() {
+  echo "CV FLOW — VERIFY"
+  echo "Project: $ROOT"
+  echo "Branch: $(git branch --show-current)"
+  echo
+
+  if [[ -f .nvmrc ]]; then
+    expected="$(tr -d '[:space:]' < .nvmrc)"
+    actual="$(node --version 2>/dev/null || true)"
+    echo "Node pin: $expected | Active: ${actual:-missing}"
+    if [[ "$actual" != "v$expected" && "$actual" != "$expected" ]]; then
+      echo "WARNING: Active Node does not match .nvmrc."
+    fi
+  fi
+
+  if [[ ! -d node_modules ]]; then
+    echo "ERROR: node_modules is missing. Run npm ci first." >&2
+    exit 1
+  fi
+
+  # Order is intentionally conservative: static checks, tests, builds, generated-data checks.
+  run_script typecheck
+  run_script lint
+  run_script test
+  run_script build
+  run_script build:lambda-web
+  run_script check:generated
+  run_script verify:generated
+
+  echo
+  echo "VERIFY COMPLETE"
+  echo "All defined verification scripts in the selected sequence passed."
+  echo "Review skipped scripts above; cv-flow does not invent missing script names."
+}
+
+cmd_review() {
+  echo "CV FLOW — REVIEW"
+  echo "Project: $ROOT"
+  echo "Branch: $(git branch --show-current)"
+  echo
+  git status --short
+  echo
+  echo "Diff summary:"
+  git diff --stat
+  echo
+  echo "Untracked files:"
+  git ls-files --others --exclude-standard
+  echo
+  echo "Whitespace/conflict-marker check:"
+  git diff --check
+  echo
+  echo "Changed paths:"
+  git diff --name-only
+  echo
+  echo "Review reminder: inspect staged changes too with 'git diff --cached'."
+  if git diff --cached --quiet; then
+    echo "No staged changes."
+  else
+    echo "Staged diff summary:"
+    git diff --cached --stat
+    git diff --cached --check
+  fi
+}
+
+cmd_finish() {
+  echo "CV FLOW — FINISH"
+  echo "Branch: $(git branch --show-current)"
+  git status --short
+  if [[ -z "$(git status --porcelain)" ]]; then
+    echo "Working tree is clean. Nothing to commit."
+  else
+    if ! confirm "Review and commit your current changes?"; then
+      echo "Stopped. No changes made."
+      return
+    fi
+    git diff --check
+    git diff --stat
+    echo
+    read -r -p "Commit message: " message
+    if [[ -z "$message" ]]; then
+      echo "Commit message cannot be empty." >&2
+      exit 2
+    fi
+    git add -A
+    git diff --cached --check
+    git commit -m "$message"
+  fi
+
+  local branch
+  branch="$(git branch --show-current)"
+  if [[ "$branch" == "main" || "$branch" == "master" ]]; then
+    echo "Refusing to push/PR from the primary branch." >&2
+    exit 1
+  fi
+  if ! git remote get-url origin >/dev/null 2>&1; then
+    echo "No origin remote configured; stopping before push."
+    return
+  fi
+  if confirm "Push branch '$branch' to origin?"; then
+    git push -u origin "$branch"
+  else
+    echo "Push skipped."
+    return
+  fi
+
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    if confirm "Create a GitHub pull request?"; then
+      gh pr create --fill
+    else
+      echo "PR creation skipped."
+    fi
+  else
+    echo "GitHub CLI is unavailable or unauthenticated; PR creation skipped."
+  fi
+}
+
+cmd_release() {
+  echo "CV FLOW — GUARDED RELEASE"
+  echo "This command does not deploy automatically."
+  echo
+  echo "1. Verify local AWS identity"
+  if command -v aws >/dev/null 2>&1; then
+    aws sts get-caller-identity
+  else
+    echo "AWS CLI is not installed."
+    exit 1
+  fi
+  echo
+  echo "2. Run verification"
+  cmd_verify
+  echo
+  echo "3. Deployment entry points in package.json:"
+  node - <<'NODE'
+const p=require("./package.json");
+for (const [name,command] of Object.entries(p.scripts||{})) {
+  if (/deploy|staging|release|change.?set/i.test(name+" "+command)) {
+    console.log(`  ${name}: ${command}`);
+  }
+}
+NODE
+  echo
+  echo "CV FLOW release gate:"
+  echo "  • Confirm AWS account and role above."
+  echo "  • Review the exact deployment script/CloudFormation change set."
+  echo "  • Use your existing cv-deploy/prepared-staging workflow when available."
+  echo "  • This tool will not guess which deployment script is safe to execute."
+  if confirm "Continue by opening your project's staging instructions?"; then
+    if [[ -f docs/staging.md ]]; then
+      cat docs/staging.md
+    elif [[ -f README.md ]]; then
+      echo "No docs/staging.md found. Search README for deployment guidance:"
+      grep -inE 'staging|deploy|release' README.md || true
+    else
+      echo "No staging instructions found."
+    fi
+  else
+    echo "Release review stopped. No deployment action was taken."
+  fi
+}
+
+case "${1:-help}" in
+  start) shift; cmd_start "$@" ;;
+  verify) cmd_verify ;;
+  review) cmd_review ;;
+  finish) cmd_finish ;;
+  release) cmd_release ;;
+  help|-h|--help) usage ;;
+  version|-v|--version) echo "cv-flow $VERSION" ;;
+  *) echo "Unknown command: $1" >&2; usage; exit 2 ;;
+esac

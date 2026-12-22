@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo "=== CV RECOVERY CHECKLIST ==="
+echo
+command -v node >/dev/null && echo "Node: $(node --version)" || echo "Node: NOT FOUND"
+command -v npm >/dev/null && echo "npm: $(npm --version)" || echo "npm: NOT FOUND"
+command -v git >/dev/null && echo "Git: $(git --version)" || echo "Git: NOT FOUND"
+command -v aws >/dev/null && echo "AWS CLI: $(aws --version 2>&1 | head -1)" || echo "AWS CLI: NOT FOUND"
+command -v docker >/dev/null && echo "Docker: $(docker --version)" || echo "Docker: NOT FOUND"
+command -v colima >/dev/null && echo "Colima: $(colima version 2>&1 | head -1)" || echo "Colima: NOT FOUND"
+echo
+echo "-- Disk --"
+df -h /
+echo
+echo "-- Git auth --"
+git config --global --get credential.helper || echo "No global credential helper configured"
+echo
+echo "-- AWS identity --"
+if command -v aws >/dev/null; then aws sts get-caller-identity --no-cli-pager 2>&1 || true; fi
+echo
+echo "This is diagnostic only; no changes were made."

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+[[ -f package.json ]] || { cv_err "No package.json in $repo"; exit 2; }
+run_script() {
+  local script="$1"
+  if node -e 'process.exit(require("./package.json").scripts?.[process.argv[1]] ? 0 : 1)' "$script"; then
+    cv_info "npm run $script"
+    npm run "$script"
+  else
+    printf '[SKIP] npm run %s (script not defined)\n' "$script"
+  fi
+}
+if [[ ! -d node_modules ]]; then
+  cv_warn "node_modules missing. Running npm ci from package-lock.json."
+  npm ci
+fi
+run_script typecheck
+run_script check
+run_script test
+run_script build
+run_script check:lambda-web
+printf '\nAvailable scripts were run in sequence. Review any [SKIP] entries.\n'

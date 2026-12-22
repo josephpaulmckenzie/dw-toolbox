@@ -1,0 +1,546 @@
+# DW Toolbox
+
+**A personal TypeScript CLI — the Doctor Who edition (formerly `cv`).**
+
+DW Toolbox is the TypeScript migration of a Collector's Vault command
+toolkit, renamed for Doctor Who on 2026-12-21: package `cv-toolbox` became
+`dw-toolbox`, and the command `cv` became `dw`. It covers project and Git
+operations, host diagnostics, backups and recovery, AWS inspection, and
+guarded development workflows — plus a small roster of Doctor Who enemies,
+each assigned a job (see [The roster](#the-roster)).
+
+It provides a typed, testable CLI while preserving important system
+boundaries: the preserved Bash **cv-bash** entry point remains available for
+compatibility, MCP lifecycle behavior continues to use established launchers,
+and deployment orchestration remains inside its existing container.
+
+> **CLI status:** the TypeScript CLI is the primary **dw** command. The preserved Bash implementation remains available as **cv-bash** for compatibility and parity checks.
+
+> **Personal project, public code:** this toolbox was built for one
+> person's machines and workflows, so paths, defaults, and integrations
+> assume that setup — expect to adapt them. It is open source under the
+> MIT License (see [LICENSE](LICENSE)).
+
+## Capabilities
+
+| Area                      | Features                                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Project and Git           | Worktree status, preflight, tests, release review, Git recovery inspection, configuration inventory    |
+| Verification              | Pinned Linux/Node/Playwright verification through Docker and Colima                                    |
+| AWS                       | Identity and read-only inventory for CloudFormation, Lambda, IAM, APIs, costs, backups, and recovery   |
+| macOS and systems         | Disk, large-file, network, Docker/Colima, Time Machine, startup-item, and Raspberry Pi diagnostics     |
+| Backup and recovery       | Source archives, encrypted data backups, SHA-256 verification, isolated restore drills, scoped cleanup |
+| Integration diagnostics   | Local checks plus read-only MCP, Docker, and AWS connectivity checks                                   |
+| Special workflows         | MCP launchers, noVNC lab operations, deployment-container handoff, JSON reports, recovery plans        |
+| Cleanup (Dalek)           | Read-only junk scan; Trash-only extermination with dry-run default                                     |
+| Snapshots (Angels)        | Timestamped, checksummed backup snapshots; dry-run restore                                             |
+| Secret scan (Whisper)     | Leaked-token scan reporting file:line and type only, never values                                      |
+| Materialize (TARDIS)      | Police-box materialization + Cyberman setup status board; Angel time travel                            |
+| Device control (Cyberman) | Cyberman systems board, open Command Center dashboard, run cc-update upgrade                           |
+
+## Requirements
+
+Core: macOS or Linux, Node.js 24 or newer, npm, and Git.
+
+Optional integrations, depending on the command:
+
+- AWS CLI with an already configured profile
+- Docker and Colima for container-backed verification
+- age or GPG for encrypted data backups
+- Python 3 for archive validation and selected diagnostics
+- SSH for Raspberry Pi health checks
+- Existing MCP launchers at ~/bin/cv-mcp and ~/bin/cv-mcp-stop
+- The configured deployment container for deployment handoff
+
+The CLI does not install or configure these dependencies automatically.
+
+## Install and verify
+
+From the repository root:
+
+```sh
+npm ci --ignore-scripts
+npm run check
+```
+
+Build and run the CLI directly:
+
+```sh
+npm run build
+node dist/cli.js help
+node dist/cli.js status
+```
+
+On the author's Mac the installed `dw` command is a symlink at `~/bin/dw`
+pointing at this checkout's built `dist/cli.js` (with `~/bin` on `PATH`).
+After rebuilding, the symlink picks up the new build automatically; recreate
+it with `ln -sf "$PWD/dist/cli.js" ~/bin/dw` if it ever goes missing.
+`npm link` from this checkout also works as an alternative install; remove
+that global developer link with `npm unlink -g dw-toolbox`. The legacy Bash
+launcher is preserved separately as `~/bin/cv-bash`.
+
+Packed installs contain the compiled runtime and operator documentation, not the TypeScript source or test suite. The `prepack` hook rebuilds `dist`; packaged `dw self-test` validates all 53 command help routes. Focused integration and hardening test commands remain source-checkout-only.
+
+Use `dw` for the TypeScript CLI. Use `cv-bash` only when comparing against or temporarily falling back to the preserved Bash implementation.
+
+## Usage
+
+```sh
+dw COMMAND [ARGUMENTS]
+dw help
+dw COMMAND --help
+```
+
+Some commands own their own option parser and provide more detailed help than the generic dispatcher.
+
+## The roster
+
+The Doctor Who naming is not just decoration — each enemy has a job:
+
+| Who                | Job                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Cybermen**       | Device control. `dw cyberman` prints DELETE. DELETE. and lands a status board for the Cyberman systems — Command Center and CybermanMac agent on the Mac, the Moto G CybermanWatch phone API, the iPhone 7 CybermanServer; `dw cyberman open` opens the Command Center dashboard, and `dw cyberman upgrade` runs `~/bin/cc-update` (the one mutating roster subcommand). The Cybermen themselves live in separate Cyberman apps — CybermanWatch (Apple Watch ↔ Moto G bridge), Cyberman Command Center (Mac dashboard), and CybermanServer (jailbroken iPhone 7 home server). `dw sync` also runs `cc-update` as part of its fetch → rebase → update → push sequence. |
+| **Dalek**          | Cleanup. `dw dalek scan` finds reclaimable junk (Desktop screenshots, old Downloads installers/archives, duplicates, caches); `dw dalek exterminate` moves selected categories to the Trash. Dry-run by default — nothing moves without `--yes`, and nothing is ever permanently deleted.                                                                                                                                                                                                                                                                                                                                                                             |
+| **Weeping Angels** | Backups. `dw angel snapshot` captures a timestamped, checksummed archive so files don't disappear when you blink; `dw angel list` / `verify` check them, and `restore` is dry-run only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Whisper Men**    | Secret scanning. `dw whisper scan` hunts leaked tokens and passwords in a tree and whispers back where they are — file, line, and type only. Secret values are never printed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **The TARDIS**     | Materialization + time travel. `dw tardis` fades the police box in with a synthesized wheeze-and-groan, then lands a status board for the whole Cyberman setup (Command Center and CybermanMac agent on the Mac, Moto G phone API, iPhone 7 server). `dw tardis back` travels to a Weeping Angel snapshot with dry-run restore instructions.                                                                                                                                                                                                                                                                                                                          |
+
+The rest of the commands keep their plain functional names (`status`,
+`sync`, `aws-audit`, …); only the roster commands got Doctor Who names.
+Roster aliases work too: `dw daleks`, `dw angels`, `dw whisperman`,
+`dw whispermen`, and `dw cybermen` route to the canonical commands
+(aliases don't inflate the command count). Roster portraits show in
+help only (`dw dalek --help`, `dw cyberman --help`, …); command
+execution runs without art. `--quiet` / `--no-animation` are still
+accepted. The TARDIS materialization is the exception — that
+animation is the command itself.
+
+### Project and Git
+
+| Command                        | Purpose                                                         |
+| ------------------------------ | --------------------------------------------------------------- |
+| status [PROJECT_PATH]          | Branch, commit, worktree status, and recent history             |
+| doctor [PROJECT_PATH]          | Project prerequisites and expected files                        |
+| snapshot [PROJECT_PATH]        | Private diagnostic snapshot                                     |
+| preflight [PROJECT_PATH]       | Project readiness and required tooling                          |
+| test [PROJECT_PATH]            | Run supported project verification scripts                      |
+| release-check [PROJECT_PATH]   | Release readiness and Git state                                 |
+| sync [PROJECT_PATH]            | Fetch origin, rebase onto origin/main, run cc-update, then push |
+| git-check [PROJECT_PATH]       | Git state and whitespace errors                                 |
+| git-recovery [PROJECT_PATH]    | Read-only recovery inspection                                   |
+| config-check [PROJECT_PATH]    | Configuration inventory                                         |
+| vault-integrity [PROJECT_PATH] | Local project metadata/integrity prerequisites                  |
+| verify [OPTIONS]               | Pinned Linux verification workflow                              |
+| deploy [OPTIONS]               | Handoff to cv-deploy inside the configured deployment container |
+
+The sync command refuses a missing repository, detached HEAD, dirty worktree, missing origin, or an in-progress Git operation. It does not abort a failed rebase and does not force-push. Resolve any failed rebase manually before retrying.
+
+### AWS
+
+| Command                                 | Purpose                                                        |
+| --------------------------------------- | -------------------------------------------------------------- |
+| aws-whoami                              | Active AWS identity and CLI configuration                      |
+| aws-audit [REGION]                      | Read-only identity, stack, Lambda, and S3 inventory            |
+| aws-stack STACK_NAME [REGION]           | CloudFormation stack and recent events                         |
+| aws-lambda FUNCTION_NAME [REGION]       | Lambda configuration and recent log-stream metadata            |
+| aws-api HTTPS_URL                       | Bounded HTTPS endpoint request                                 |
+| aws-iam                                 | Account summary, role metadata, and local policy metadata      |
+| aws-cost [DAYS]                         | Cost Explorer for 1–90 days; default 30                        |
+| aws-changeset CHANGE_SET_NAME [REGION]  | Describe a change set; never executes it                       |
+| aws-backup-inventory [REGION]           | AWS backup inventory                                           |
+| aws-recovery-inventory [REGION]         | Recovery-related AWS inventory                                 |
+| aws-dynamodb-backup TABLE_NAME [REGION] | On-demand DynamoDB backup after exact interactive confirmation |
+
+AWS commands use the configured AWS CLI identity. The default region is AWS_REGION, then AWS_DEFAULT_REGION, then us-east-2. Inspection commands are read-only. DynamoDB backup creation is the exception and requires interactive confirmation of the generated backup name.
+
+### macOS and system diagnostics
+
+| Command                   | Purpose                                               |
+| ------------------------- | ----------------------------------------------------- |
+| disk                      | Filesystem capacity and disk usage                    |
+| large-files [DIRECTORY]   | Large-file scan; defaults to the home directory       |
+| network                   | Network interfaces, DNS, and connectivity             |
+| docker                    | Docker and Colima availability/status                 |
+| mac-backup                | Time Machine status, destinations, and recent backups |
+| mac-startup               | macOS startup/login item inspection                   |
+| pi-health USER@HOST       | Read-only Raspberry Pi health diagnostics over SSH    |
+| node-audit [PROJECT_PATH] | Node/npm versions and dependency audit                |
+| playwright [PROJECT_PATH] | Playwright/browser test setup diagnostics             |
+
+### Backup and recovery
+
+| Command                                | Purpose                                                      |
+| -------------------------------------- | ------------------------------------------------------------ |
+| backup [PROJECT_PATH]                  | Source archive outside the repository                        |
+| backup-verify ARCHIVE.tar.gz           | Archive readability and checksum verification                |
+| data-backup SOURCE_DIRECTORY [OPTIONS] | Encrypted data archive                                       |
+| data-verify ARCHIVE.age or .gpg        | Encrypted archive and checksum verification                  |
+| data-restore-drill ARCHIVE.age or .gpg | Validate and restore into an isolated temporary location     |
+| recovery-plan [PROJECT_PATH]           | Recovery-readiness report                                    |
+| cleanup-preview [PROJECT_PATH]         | Preview exact test-cache cleanup targets                     |
+| cleanup-safe [PROJECT_PATH] [--yes]    | Remove allowlisted test-cache directories after confirmation |
+
+Encrypted data backup examples:
+
+```sh
+dw data-backup ./data --recipient AGE_RECIPIENT
+dw data-backup ./data --gpg
+dw data-verify ~/Backups/collectors-vault-data/backup.age
+dw data-restore-drill ~/Backups/collectors-vault-data/backup.age
+```
+
+Choose exactly one encryption mode: **--recipient** for age or **--gpg** for GPG. Keep recipient/private-key material outside the backup archive.
+
+### Special workflows and diagnostics
+
+| Command                         | Purpose                                    |
+| ------------------------------- | ------------------------------------------ |
+| mcp {start/stop/status/restart} | Existing MCP server/tunnel launchers       |
+| novnc [OPTIONS]                 | noVNC lab management                       |
+| report-json [PROJECT_PATH]      | Private machine-readable diagnostic report |
+| self-test                       | Source or packaged CLI self-test           |
+| integration-test                | Focused integration test suite             |
+| hardening-test                  | Focused hardening test suite               |
+| integration-audit [OPTIONS]     | Consolidated local and integration audit   |
+
+### Cybermen, Dalek, Angels, Whisper Men, and the TARDIS
+
+```sh
+dw dalek scan
+dw dalek exterminate [--screenshots] [--downloads] [--duplicates] [--caches] [--yes]
+dw angel snapshot [PATH]
+dw angel list
+dw angel verify [NAME]
+dw angel restore [NAME]
+dw whisper scan [PATH]
+dw tardis [--no-sound] [--no-animation] [--quiet]
+dw tardis back [NAME]
+dw cyberman [status] [--no-animation] [--quiet]
+dw cyberman open
+dw cyberman upgrade
+```
+
+**Dalek** — `scan` is a read-only report: Desktop screenshots, old Downloads
+installers/archives (older than 7 days), duplicate files (newest copy kept),
+cache sizes, Trash size, large files, and total reclaimable space. It deletes
+nothing. `exterminate` moves selected junk to the macOS Trash — never
+permanent delete. It is a dry run by default and prints every path; `--yes`
+actually trashes. With no category flags, all categories are selected.
+Safety: never touches `~/Documents/Code`, `~/Documents/Archive`, or the photo
+library; Downloads younger than 7 days are skipped.
+
+**Weeping Angels** — `snapshot` creates a timestamped `tar.gz` of `PATH`
+(default `~/Documents/Code`) into `~/Documents/Archive/angel-snapshots/`,
+with a manifest recording file count, bytes, and SHA-256. It excludes
+`node_modules`, `dist`, `.next`, `coverage`, and `.cache`, and keeps Git
+history. `list` shows snapshots newest first. `verify` checks the latest (or
+named) snapshot's checksum and archive readability. `restore` is dry-run
+only: it prints the exact extract command into a new folder and never
+overwrites anything itself.
+
+**Whisper Men** — `scan` searches `PATH` (default: current directory) for
+leaked Telegram bot tokens, AWS keys, GitHub/Slack/OpenAI-style tokens,
+private key headers, and generic token/password assignments. It reports
+file:line and secret type only — secret values are never printed. It skips
+`node_modules`, `.git`, `dist`, and basic `.gitignore` entries, and exits
+nonzero when findings exist. Note that scanning this repo itself flags the
+deliberately fake secrets in the Whisper test fixtures (and the occasional
+false positive); that is expected.
+
+**Cybermen** — `dw cyberman` (alias `dw cybermen`) prints DELETE.
+DELETE. and a status board for the Cyberman systems,
+reusing the TARDIS reachability checks (Command Center, CybermanMac
+agent, Moto G phone API, iPhone 7 server; read-only, short timeouts,
+example LAN defaults via the same `DW_TARDIS_*` env vars, with
+`DW_CYBERMAN_*` as fallback). `dw cyberman open` opens the Command
+Center dashboard in the default browser. `dw cyberman upgrade` is the
+one mutating roster subcommand: it runs `~/bin/cc-update` if installed,
+streaming its output and propagating its exit code, and does nothing
+(with a clear message) if cc-update is missing.
+
+**The TARDIS** — `dw tardis` materializes the whole Cyberman setup: the
+police box phases in and out with a flashing lamp and a synthesized
+wheeze-and-groan (generated in code — no recorded audio, no external
+files), then lands a status board checking Command Center and the
+CybermanMac agent on this Mac, the Moto G CybermanWatch phone API, and
+the iPhone 7 CybermanServer. Checks are read-only reachability probes
+with short timeouts; a device that does not answer is reported with a
+hint, never fatal. Lights are checked in the Command Center dashboard
+(no authenticated calls, no tokens). `--no-sound`, `--no-animation`, and
+`--quiet` tame the entrance; non-TTY output is always quiet. LAN hosts
+default to example addresses and can be overridden with
+`DW_TARDIS_PHONE_HOST` / `DW_TARDIS_SERVER_HOST`. `dw tardis back [NAME]`
+is time travel: it lists Weeping Angel snapshots and prints dry-run
+restore instructions for the latest (or named) one, never extracting or
+overwriting anything itself.
+
+### A typical session
+
+```sh
+# See what the Dalek can reclaim (read-only):
+dw dalek scan
+# DALEK SCAN — read-only, nothing deleted.
+# Desktop screenshots: 5 item(s), 6.0 MB
+# Caches: 60 item(s), 2.4 GB
+# Total reclaimable: 2.4 GB across 65 item(s).
+
+# Preview the extermination (moves nothing):
+dw dalek exterminate
+# EXTERMINATE — dry run. Nothing will be moved.
+#   [screenshots] 2.1 MB  ~/Desktop/Screenshot ….png
+#   [caches] 512.0 MB  ~/Library/Caches/go-build
+# 65 item(s), 2.4 GB would move to Trash.
+
+# Actually trash it (Trash only, recoverable until emptied):
+dw dalek exterminate --yes
+# EXTERMINATE! 65 item(s), 2.4 GB moved to Trash.
+
+# Don't blink — snapshot the whole Code folder:
+dw angel snapshot
+# Don't blink. Snapshot angel-YYYYMMDD-HHMMSS captured.
+#   Source:  ~/Documents/Code (… files, … MB)
+#   Archive: ~/Documents/Archive/angel-snapshots/angel-YYYYMMDD-HHMMSS.tar.gz
+
+# Materialize the whole Cyberman setup and see what answers:
+dw tardis
+# ● Command Center (this Mac)  answering … [127.0.0.1:8771]
+# ✗ Moto G — CybermanWatch phone API  not answering  [192.168.1.80:8770]
+# 3/4 systems answering. Allons-y!
+
+# Wake the Cyberman and check his systems (alias: dw cybermen):
+dw cyberman
+# DELETE. DELETE.
+# Cyberman systems status:
+# ● Command Center (this Mac)  answering … [127.0.0.1:8771]
+# 3/4 systems answering. You will be upgraded.
+
+# Check a repo for leaked secrets before pushing it anywhere:
+dw whisper scan ~/Documents/Code/some-repo
+# Reports file:line and type only; clean tree exits 0.
+```
+
+### Verification options
+
+```sh
+dw verify [PROJECT_PATH] [OPTIONS]
+```
+
+| Option                        | Purpose                                |
+| ----------------------------- | -------------------------------------- |
+| --repo PATH                   | Select repository path                 |
+| --browser all/chromium/webkit | Select browser coverage                |
+| --skip-check                  | Skip project check stage               |
+| --skip-build                  | Skip build stage                       |
+| --skip-e2e                    | Skip browser E2E tests                 |
+| --staging-smoke               | Include staging smoke workflow         |
+| --set-project PATH            | Save default verification project path |
+
+The workflow uses the pinned Linux verification environment and Colima. Review the selected project and options before running a staging smoke test. The verification command does not create or modify AWS resources.
+
+### MCP and noVNC
+
+```sh
+dw mcp status
+dw mcp start
+dw mcp restart
+dw mcp stop
+```
+
+MCP lifecycle operations delegate to the existing ~/bin/cv-mcp and ~/bin/cv-mcp-stop launchers, preserving their established Terminal-tab and process behavior.
+
+The noVNC command uses CV_NOVNC_LAB_DIR when set; otherwise it expects ~/Documents/Code/novnc-lab. Run dw novnc --help for supported lab actions. The `config` action redacts every `.env` value and sensitive-looking values in the Compose file; it does not print stored credentials.
+
+## Legacy parity smoke test
+
+`dw-parity-smoke.sh` compares the legacy Bash `cv-bash` command with the TypeScript `dw` command for a strict allowlist of read-only commands. It normalizes only volatile output such as timestamps, durations, temporary paths, disk sizes, inode counters, capacity percentages, and PIDs; wording, statuses, versions, and exit codes remain part of the comparison.
+
+List the safe comparison set:
+
+```sh
+./dw-parity-smoke.sh --list
+```
+
+Run a focused local comparison without AWS or network checks:
+
+```sh
+./dw-parity-smoke.sh --only status,preflight,git-check,git-recovery,config-check,vault-integrity,cleanup-preview,playwright --no-aws --no-network
+```
+
+Use `--keep-output DIRECTORY` to retain raw and normalized output for review. Treat those files as potentially sensitive: diagnostic output can contain local paths, host details, and AWS account metadata. The script excludes commands that mutate files, Git state, services, containers, backups, deployments, or cloud resources.
+
+## Project selection
+
+Project-oriented commands resolve the target in this order:
+
+1. Explicit project path argument.
+2. CV_PROJECT_DIR.
+3. Current working directory.
+
+The verify command also supports saved project selection and its own --repo / --set-project options.
+
+## Integration audit
+
+Run the consolidated audit:
+
+```sh
+dw integration-audit
+```
+
+Require Docker/Colima and AWS checks to pass:
+
+```sh
+dw integration-audit --require-docker --require-aws
+```
+
+Include an encrypted backup restore drill:
+
+```sh
+dw integration-audit --restore-archive /path/to/backup.age
+```
+
+The audit runs local checks, Git whitespace validation, and read-only MCP/tunnel, Docker, and AWS identity diagnostics. Missing optional infrastructure is skipped unless its corresponding --require-* flag is supplied.
+
+The audit does not start or stop MCP processes, start Colima, modify AWS resources, change Git state, or deploy. It writes a mode-0600 JSON report under ~/Library/Logs/cv-toolkit (or CV_REPORT_DIR) and returns nonzero when a required check fails.
+
+## Safety model
+
+- **Subprocesses:** arguments are passed as arrays; shell interpolation is disabled.
+- **AWS:** inspection is read-only. Change-set inspection never executes a change set. DynamoDB backup creation requires exact interactive confirmation.
+- **Data backups:** encryption with age or GPG is mandatory and the destination is external.
+- **Restore drills:** archive paths, traversal entries, links, and special files are rejected before extraction.
+- **Cleanup:** `cleanup-safe` deletion is limited to named test-cache directories and requires confirmation. The Dalek only ever moves junk to the Trash (dry-run by default, `--yes` to act), never permanently deletes, and never touches `~/Documents/Code`, `~/Documents/Archive`, or the photo library.
+- **Snapshots:** Angel snapshots are additive archives with SHA-256 manifests; `angel restore` is dry-run only and never overwrites anything itself.
+- **Materialization:** `tardis` checks are read-only reachability probes with short timeouts — no tokens, no authenticated calls, nothing started or stopped. `tardis back` restore is dry-run only, same as `angel restore`.
+- **Cybermen:** `cyberman` status checks are the same read-only probes; `cyberman open` only opens the local dashboard URL. `cyberman upgrade` is mutating — it runs the installed `~/bin/cc-update` Command Center updater and nothing else.
+- **Secret scanning:** Whisper reports file:line and secret type only; values are never printed, logged, or included in reports.
+- **Reports:** diagnostic reports use restrictive file permissions and avoid printing environment secret values.
+- **Git sync:** dirty trees, detached HEAD, missing upstream state, and in-progress operations stop the workflow. There is no force-push or automatic rebase abort. `release-check` performs a read-only fetch when `origin` exists, which updates local remote-tracking refs.
+- **Deployment:** the Mac-side command hands off to the established container program. The container owns AWS identity, change-set review, approval, execution, and health checks.
+- **Dependencies:** audit and diagnostic commands do not silently upgrade packages or install missing tools. The `test` command may run `npm ci --ignore-scripts` when `node_modules` is absent and a lockfile is present. `verify` may start Colima, pull/build its verification image, and run checks in a container.
+
+Review command output before approving any operation that changes data or remote state.
+
+## Environment variables
+
+| Variable                 | Purpose                                                               |
+| ------------------------ | --------------------------------------------------------------------- |
+| CV_PROJECT_DIR           | Default project path for project-oriented commands                    |
+| CV_REPORT_DIR            | Private diagnostic/integration report destination                     |
+| CV_BACKUP_DIR            | Source backup destination                                             |
+| CV_DATA_BACKUP_DIR       | Encrypted data backup destination                                     |
+| CV_TOOLKIT_CONTAINER     | Deployment container name; default cv-toolkit-deploy                  |
+| CV_NOVNC_LAB_DIR         | noVNC lab directory                                                   |
+| DW_TARDIS_PHONE_HOST     | Moto G address for `dw tardis`/`dw cyberman` (default 192.168.1.80)   |
+| DW_TARDIS_SERVER_HOST    | iPhone 7 address for `dw tardis`/`dw cyberman` (default 192.168.1.82) |
+| DW_TARDIS_CC_HOST        | Command Center host for `dw tardis` (default 127.0.0.1)               |
+| DW_TARDIS_MAC_AGENT_HOST | CybermanMac agent host for `dw tardis` (default 127.0.0.1)            |
+| AWS_PROFILE              | AWS CLI profile                                                       |
+| AWS_REGION               | Preferred AWS region                                                  |
+| AWS_DEFAULT_REGION       | Fallback AWS region                                                   |
+
+Credentials are read through normal AWS CLI configuration and environment. Do not put credentials in command arguments, source files, reports, or this README.
+
+## Development
+
+| Script               | Purpose                                                       |
+| -------------------- | ------------------------------------------------------------- |
+| npm run deps:install | Install lockfile dependencies with lifecycle scripts disabled |
+| npm run deps:update  | Update/install dependencies with lifecycle scripts disabled   |
+| npm run format       | Format TypeScript, JSON, and Markdown                         |
+| npm run format:check | Check formatting without writing files                        |
+| npm run typecheck    | Type-check source and tests                                   |
+| npm test             | Run Vitest                                                    |
+| npm run build        | Compile TypeScript into dist/                                 |
+| npm run check        | Formatting, typecheck, tests, build, and CLI self-test        |
+| npm run audit        | npm dependency audit                                          |
+
+Repository layout:
+
+```text
+src/
+  cli.ts
+  commands/
+    angel.ts
+    aws.ts
+    backup.ts
+    banners.ts
+    cyberman.ts
+    dalek.ts
+    integration-audit.ts
+    project.ts
+    roster-aliases.ts
+    special.ts
+    system.ts
+    tardis.ts
+    whisper.ts
+  core/
+    command.ts
+    executable.ts
+    process.ts
+    sync.ts
+tests/
+docs/
+legacy/
+dw-parity-smoke.sh
+dist/
+```
+
+Engineering conventions:
+
+- Preserve strict TypeScript, noUncheckedIndexedAccess, and exactOptionalPropertyTypes.
+- Use async/await for asynchronous operations.
+- Pass subprocess arguments as arrays; do not build shell command strings from user input.
+- Keep filesystem operations scoped to validated paths.
+- Add tests for argument parsing, failure paths, and safety boundaries.
+- Update this README and docs/migration-inventory.md when behavior or migration status changes.
+- Run npm run check before considering a change complete.
+
+## Migration boundaries
+
+The TypeScript CLI is not yet a drop-in replacement for every legacy implementation detail.
+
+- The TypeScript CLI is the primary installed `dw` command. The preserved Bash dispatcher remains available as `cv-bash` for rollback and parity checks.
+- MCP lifecycle behavior intentionally delegates to existing local launchers.
+- Deployment intentionally delegates to the existing cv-deploy program inside the deployment container.
+- Historical standalone scripts in legacy/ are not necessarily dispatcher commands and are not included in the legacy command parity count.
+- A registered command name is not proof of full behavioral parity. The clean packed-install test and safe live parity suite pass; commands with side effects or external dependencies remain covered by isolated tests or deferred live checks.
+
+See [docs/migration-inventory.md](docs/migration-inventory.md) for command-by-command migration status and known boundaries.
+
+## Troubleshooting
+
+**dw is not found:** run node dist/cli.js help, or run npm run build first.
+
+**A dependency is missing:** check that it is installed and visible on PATH. Install/configure optional integrations separately, then rerun the diagnostic.
+
+**Docker or Colima is unavailable:** run dw docker. Start and validate Colima separately before retrying; the audit does not start it for you.
+
+**AWS access is denied:** run dw aws-whoami to inspect the active identity. The toolkit does not change IAM permissions to repair access failures.
+
+**Git sync is refused:** run dw status, dw git-check, and dw git-recovery. Resolve dirty files or in-progress operations manually; do not discard changes just to make sync pass.
+
+## Deliberately not renamed
+
+The 2026-12-21 `cv` → `dw` rename changed the package, the command, help text,
+and `cv-parity-smoke.sh` → `dw-parity-smoke.sh`. These were deliberately left
+as `cv`, so don't "fix" them without thinking about what depends on them:
+
+- `legacy/bin/cv-*` and `legacy/local-bin/cv-*` filenames — the preserved
+  Bash implementation keeps its original names for parity comparison.
+- `~/bin/cv-mcp`, `~/bin/cv-mcp-stop`, and the `cv-deploy` container program —
+  external launchers other tooling already points at.
+- `CV_*` environment variables (see the table above) and state paths under
+  `~/Library/Logs/cv-toolkit` and `~/Library/Caches/cv-toolkit` — renaming
+  these would orphan existing config, logs, and saved state.
+- Container/image names such as `cv-toolkit-deploy`.
+
+Subcommand names (`status`, `sync`, `aws-audit`, …) also stayed the same;
+only the top-level command changed.
+
+## Rollback
+
+The TypeScript **dw** command is the primary installed CLI. The original Bash launcher remains available as **cv-bash** for rollback and parity checks; it has not been deleted.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

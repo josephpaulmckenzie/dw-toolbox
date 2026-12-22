@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+region="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-2}}"
+echo "S3 bucket backup-related settings (metadata only)"
+for bucket in $(aws s3api list-buckets --query 'Buckets[].Name' --output text); do
+  echo
+  echo "Bucket: $bucket"
+  aws s3api get-bucket-versioning --bucket "$bucket" --output json 2>/dev/null || true
+  aws s3api get-bucket-lifecycle-configuration --bucket "$bucket" --query 'Rules[].{ID:ID,Status:Status,Prefix:Filter.Prefix,Expiration:Expiration,Noncurrent:NoncurrentVersionExpiration}' --output json 2>/dev/null || echo "No lifecycle configuration or access denied."
+done
+echo
+echo "DynamoDB point-in-time recovery:"
+for table in $(aws dynamodb list-tables --region "$region" --query 'TableNames[]' --output text); do
+  [[ "$table" == "None" ]] && continue
+  aws dynamodb describe-continuous-backups --table-name "$table" --region "$region" \
+    --query '{Table:ContinuousBackupsDescription.TableName,Status:ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus,Earliest:ContinuousBackupsDescription.PointInTimeRecoveryDescription.EarliestRestorableDateTime,Latest:ContinuousBackupsDescription.PointInTimeRecoveryDescription.LatestRestorableDateTime}' \
+    --output table
+done
+echo "Inventory only; no backup settings were changed."

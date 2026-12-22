@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+action="${1:-}"
+shift || true
+
+if [[ $# -gt 1 ]]; then
+  echo "Usage: cv $action [PROJECT_PATH]" >&2
+  exit 2
+fi
+
+repo="${1:-}"
+
+if [[ -n "$repo" ]]; then
+  if ! git -C "$repo" rev-parse --show-toplevel >/dev/null 2>&1; then
+    echo "Not a Git repository: $repo" >&2
+    exit 2
+  fi
+  repo="$(git -C "$repo" rev-parse --show-toplevel)"
+elif git rev-parse --show-toplevel >/dev/null 2>&1; then
+  repo="$(git rev-parse --show-toplevel)"
+elif [[ -n "${CV_PROJECT_DIR:-}" ]] &&
+     git -C "$CV_PROJECT_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
+  repo="$(git -C "$CV_PROJECT_DIR" rev-parse --show-toplevel)"
+else
+  echo "No Git repository found."
+  echo "Run this inside a repository, supply a path, or set CV_PROJECT_DIR."
+  exit 2
+fi
+
+cd "$repo"
+
+case "$action" in
+  git-diff)
+    echo "=== UNSTAGED CHANGES ==="
+    git diff --no-ext-diff
+    echo
+    echo "=== STAGED CHANGES ==="
+    git diff --cached --no-ext-diff
+    ;;
+
+  git-log)
+    echo "=== RECENT COMMIT HISTORY ==="
+    git log -15 --date=short \
+      --pretty=format:'%C(auto)%h%Creset %ad %C(bold)%an%Creset %s %C(auto)%d%Creset'
+    printf '\n\n'
+    echo "Current branch: $(git branch --show-current)"
+    ;;
+
+  git-branches)
+    echo "=== LOCAL BRANCHES ==="
+    git branch -vv
+    echo
+    echo "=== REMOTE BRANCHES ==="
+    git branch -r
+    ;;
+
+  git-review)
+    echo "=== PRE-COMMIT REVIEW ==="
+    echo "Repository: $repo"
+    echo
+    git status --short --branch
+    echo
+    echo "=== WHITESPACE CHECKS ==="
+    whitespace_status=0
+    git diff --check || whitespace_status=1
+    git diff --cached --check || whitespace_status=1
+    echo
+    echo "=== UNSTAGED CHANGE SUMMARY ==="
+    git diff --stat
+    echo
+    echo "=== STAGED CHANGE SUMMARY ==="
+    git diff --cached --stat
+    echo
+    echo "=== STAGED FILES ==="
+    git diff --cached --name-status
+    echo
+    echo "=== UNSTAGED FILES ==="
+    git diff --name-status
+    echo
+    echo "=== UNTRACKED FILES ==="
+    git ls-files --others --exclude-standard
+    echo
+    if [[ "$whitespace_status" -ne 0 ]]; then
+      echo "REVIEW RESULT: whitespace errors found."
+      exit 1
+    fi
+    echo "REVIEW RESULT: whitespace checks passed."
+    echo "No files were staged, modified, committed, or pushed."
+    ;;
+
+  git-push)
+    branch="$(git branch --show-current)"
+    if [[ -z "$branch" ]]; then
+      echo "Detached HEAD. Refusing to push." >&2
+      exit 2
+    fi
+
+    if ! upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)"; then
+      echo "No upstream configured for branch '$branch'." >&2
+      echo "Configure it explicitly with git push -u origin $branch"
+      exit 2
+    fi
+
+    echo "Repository: $repo"
+    echo "Branch:     $branch"
+    echo "Upstream:   $upstream"
+    echo
+    git status --short --branch
+    echo
+    echo "This will execute a normal git push."
+    echo "It will not force-push, commit, merge, or deploy."
+    echo
+    printf 'Type PUSH to continue: '
+
+    if [[ ! -r /dev/tty ]]; then
+      echo "Interactive terminal unavailable. Refusing to push." >&2
+      exit 2
+    fi
+
+    IFS= read -r answer </dev/tty
+    if [[ "$answer" != "PUSH" ]]; then
+      echo "Push cancelled."
+      exit 0
+    fi
+
+    git push
+    ;;
+
+  *)
+    echo "Unknown Git operation: $action" >&2
+    exit 2
+    ;;
+esac

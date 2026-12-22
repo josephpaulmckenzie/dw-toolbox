@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo=$(git rev-parse --show-toplevel 2>/dev/null) || { echo 'Run cv-backup from inside a Git repository.' >&2; exit 2; }
+name=$(basename "$repo")
+backup_root="${CV_BACKUP_DIR:-$HOME/Backups/Git}"
+mkdir -p "$backup_root"
+stamp=$(date '+%Y%m%d-%H%M%S')
+out="$backup_root/${name}-${stamp}.bundle"
+git -C "$repo" bundle create "$out" --all
+if git -C "$repo" bundle verify "$out" >/dev/null; then echo "Verified Git bundle: $out"; else rm -f "$out"; echo 'Backup verification failed; bundle removed.' >&2; exit 1; fi
+printf 'Size: '; du -h "$out" | cut -f1

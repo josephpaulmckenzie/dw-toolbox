@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+echo "Network interfaces:"
+ifconfig 2>/dev/null | grep -E '^[a-z0-9]+:|inet ' | head -40 || true
+echo
+for host in apple.com github.com aws.amazon.com; do
+  printf '%-20s ' "$host"
+  if ping -c 1 -W 2 "$host" >/dev/null 2>&1; then echo "reachable (ICMP)"
+  else echo "ICMP unavailable or host did not respond"; fi
+done
+echo
+if command -v scutil >/dev/null 2>&1; then
+  echo "macOS DNS configuration:"
+  scutil --dns | grep -E 'nameserver\\[[0-9]+\\]' | head -10 || true
+fi
+echo "Diagnostics only."

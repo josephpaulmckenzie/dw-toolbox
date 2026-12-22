@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cmd="${1:-identity}"
+if [[ "$cmd" == help || "$cmd" == -h || "$cmd" == --help ]]; then echo 'Usage: cv-aws [identity|region|stacks|lambdas]'; echo 'Read-only status commands. No deploy/delete actions.'; exit 0; fi
+if ! command -v aws >/dev/null 2>&1; then echo 'AWS CLI not installed.' >&2; exit 2; fi
+case "$cmd" in
+  identity) aws sts get-caller-identity --output table ;;
+  region) aws configure get region; echo; aws configure list ;;
+  stacks) region="${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region)}}"; [[ -n "$region" ]] || { echo 'AWS region is not configured.' >&2; exit 2; }; aws cloudformation list-stacks --region "$region" --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE UPDATE_ROLLBACK_COMPLETE --query 'StackSummaries[].{Name:StackName,Status:StackStatus,Updated:LastUpdatedTime}' --output table ;;
+  lambdas) aws lambda list-functions --query 'Functions[].{Name:FunctionName,Runtime:Runtime,Updated:LastModified}' --output table ;;
+  help|-h|--help) echo 'Usage: cv-aws [identity|region|stacks|lambdas]'; echo 'Read-only status commands. No deploy/delete actions.' ;;
+  *) echo "Unknown command: $cmd" >&2; echo 'Try: cv-aws help' >&2; exit 2 ;;
+esac

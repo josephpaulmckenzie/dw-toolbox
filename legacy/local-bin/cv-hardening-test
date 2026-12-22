@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Isolated hardening tests. All cloud/network/desktop commands are mocked.
+set -Eeuo pipefail
+D="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/cv-hardening.XXXXXX")"
+B="$T/mock-bin"; L="$T/calls.log"; mkdir -p "$B"; : > "$L"
+P=0 F=0 NAME=""
+trap 'rm -rf "$T"' EXIT INT TERM
+pass(){ P=$((P+1)); printf '[PASS] %s\n' "$NAME"; }
+fail(){ F=$((F+1)); printf '[FAIL] %s\n' "$NAME" >&2; [[ -z "${1:-}" ]] || printf '       %s\n' "$1" >&2; }
+run(){ NAME="$1"; shift; if "$@"; then pass; else fail "exit $?"; fi; }
+h(){ printf '%s/%s' "$D" "$1"; }
+has(){ grep -Fq -- "$2" "$1"; }
+not_has(){ ! grep -Fq -- "$2" "$1"; }
+
+cat > "$B/aws" <<'EOF'
+#!/usr/bin/env bash
+printf 'aws %s\n' "$*" >> "$MOCK_LOG"
+case "$*" in *get-caller-identity*) echo 123456789012;; *describe-table*) echo arn:aws:dynamodb:us-east-2:123456789012:table/cv-test;; *describe-change-set*) echo '{"Status":"CREATE_COMPLETE"}';; esac
+EOF
+cat > "$B/curl" <<'EOF'
+#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >> "$MOCK_LOG"; echo HTTP-200
+EOF
+cat > "$B/open" <<'EOF'
+#!/usr/bin/env bash
+printf 'open %s\n' "$*" >> "$MOCK_LOG"
+EOF
+cat > "$B/age" <<'EOF'
+#!/usr/bin/env bash
+printf 'age %s\n' "$*" >> "$MOCK_LOG"; out=""
+while (($#)); do case "$1" in --output) out="$2"; shift 2;; --decrypt|--quiet) shift;; --recipient) shift 2;; *) shift;; esac; done
+if [[ -n "${CV_TEST_DECRYPTED_TAR:-}" ]]; then cp "$CV_TEST_DECRYPTED_TAR" "$out"; else printf mock > "$out"; fi
+EOF
+chmod +x "$B"/*
+export MOCK_LOG="$L" PATH="$B:$PATH"
+
+test_repo(){ mkdir -p "$T/r"; [[ "$(bash -c 'source "$1"; cv_repo "$2"' _ "$(h _cv-common)" "$T/r")" == "$(cd "$T/r" && pwd -P)" ]]; }
+run 'Project resolver canonicalizes valid paths' test_repo
+
+test_missing_repo(){ ! bash -c 'source "$1"; cv_repo "$2"' _ "$(h _cv-common)" "$T/nope" >/dev/null 2>&1; }
+run 'Project resolver rejects nonexistent paths' test_missing_repo
+
+test_api_scheme(){ : > "$L"; local u; for u in http://x ftp://x //x https:example.com; do ! "$(h cv-aws-api)" "$u" >/dev/null 2>&1 || return 1; done; [[ ! -s "$L" ]]; }
+run 'API checker rejects non-HTTPS schemes before curl' test_api_scheme
+
+test_api_https(){ : > "$L"; "$(h cv-aws-api)" https://example.invalid/health >/dev/null && has "$L" 'https://example.invalid/health'; }
+run 'API checker passes valid HTTPS endpoint to curl' test_api_https
+
+test_backup_nested(){ mkdir -p "$T/src/sub"; ! CV_BACKUP_DIR="$T/src/sub" "$(h cv-backup)" "$T/src" </dev/null >"$T/o" 2>&1 && has "$T/o" 'must be outside'; }
+run 'Source backup refuses a destination inside source' test_backup_nested
+
+test_backup_cancel(){ mkdir -p "$T/src" "$T/dest"; echo keep > "$T/src/keep"; CV_BACKUP_DIR="$T/dest" "$(h cv-backup)" "$T/src" </dev/null >/dev/null 2>&1; [[ -f "$T/src/keep" && -z "$(find "$T/dest" -type f -print -quit)" ]]; }
+run 'Source backup cancellation preserves source and creates no archive' test_backup_cancel
+
+test_archive_corrupt(){ echo bad > "$T/bad.tar.gz"; ! "$(h cv-backup-verify)" "$T/bad.tar.gz" >/dev/null 2>&1; }
+run 'Source archive verifier rejects corrupt gzip/tar' test_archive_corrupt
+
+test_checksum(){ mkdir "$T/csum"; tar -czf "$T/csum/a.tar.gz" -C "$T" bad.tar.gz; printf '%064d  a.tar.gz\n' 0 > "$T/csum/a.tar.gz.sha256"; ! "$(h cv-backup-verify)" "$T/csum/a.tar.gz" >"$T/o" 2>&1 && has "$T/o" FAILED; }
+run 'Source archive verifier detects checksum mismatch' test_checksum
+
+test_data_opts(){ mkdir "$T/data"; ! "$(h cv-data-backup)" "$T/data" --recipient age1test --gpg >/dev/null 2>&1 && ! "$(h cv-data-backup)" "$T/data" --output "$T/plain" >/dev/null 2>&1; }
+run 'Encrypted backup requires exactly one encryption mode' test_data_opts
+
+test_data_extension(){ echo x > "$T/a.zip"; ! "$(h cv-data-verify)" "$T/a.zip" >"$T/o" 2>&1 && has "$T/o" 'Expected .age or .gpg'; }
+run 'Encrypted archive verifier rejects unsupported extensions' test_data_extension
+
+test_data_valid(){ mkdir -p "$T/payload/in"; echo x > "$T/payload/in/x"; tar -czf "$T/payload.tar.gz" -C "$T/payload" in; : > "$T/a.age"; CV_TEST_DECRYPTED_TAR="$T/payload.tar.gz" "$(h cv-data-verify)" "$T/a.age" >"$T/o" && has "$T/o" 'all succeeded'; }
+run 'Encrypted archive verifier accepts valid decrypted tar' test_data_valid
+
+test_bad_checksum_predecrypt(){ : > "$T/bad.age"; printf '%064d  bad.age\n' 0 > "$T/bad.age.sha256"; : > "$L"; ! "$(h cv-data-verify)" "$T/bad.age" >/dev/null 2>&1 && ! grep -Fq 'age ' "$L"; }
+run 'Encrypted archive verifier rejects checksum mismatch before decrypt' test_bad_checksum_predecrypt
+
+make_tar(){ python3 - "$1" "$2" <<'PY'
+import io,sys,tarfile
+kind,path=sys.argv[1:]
+with tarfile.open(path,"w:gz") as t:
+ i=tarfile.TarInfo("entry")
+ if kind=="traversal": i.name="../outside"
+ elif kind=="absolute": i.name="/tmp/outside"
+ elif kind=="symlink": i.type=tarfile.SYMTYPE; i.linkname="../../outside"
+ elif kind=="hardlink": i.type=tarfile.LNKTYPE; i.linkname="../../outside"
+ elif kind=="fifo": i.type=tarfile.FIFOTYPE
+ else: raise SystemExit(2)
+ if i.isfile():
+  b=b"x"; i.size=len(b); t.addfile(i,io.BytesIO(b))
+ else: t.addfile(i)
+PY
+}
+test_restore_rejects(){ local kind="$1" expected="$2"; mkdir -p "$T/tar-$kind" "$T/rest-$kind"; make_tar "$kind" "$T/tar-$kind/a.tar.gz"; : > "$T/$kind.age"; if CV_TEST_DECRYPTED_TAR="$T/tar-$kind/a.tar.gz" CV_RESTORE_DRILL_DIR="$T/rest-$kind" "$(h cv-data-restore-drill)" "$T/$kind.age" >"$T/o" 2>&1; then return 1; fi; has "$T/o" "$expected"; }
+run 'Restore rejects parent traversal paths' test_restore_rejects traversal 'Unsafe archive path rejected'
+run 'Restore rejects absolute paths' test_restore_rejects absolute 'Unsafe archive path rejected'
+run 'Restore rejects symbolic links' test_restore_rejects symlink 'Link entry rejected'
+run 'Restore rejects hard links' test_restore_rejects hardlink 'Link entry rejected'
+run 'Restore rejects FIFO/special entries' test_restore_rejects fifo 'Special file entry rejected'
+
+test_novnc_redact(){ mkdir -p "$T/lab"; echo 'services: {}' > "$T/lab/compose.yaml"; printf 'NOVNC_PORT=6080\nVNC_PASSWORD=secret-test-value\n' > "$T/lab/.env"; CV_NOVNC_LAB_DIR="$T/lab" bash "$(h cv-novnc)" config > "$T/o"; has "$T/o" 'VNC_PASSWORD=[REDACTED]' && not_has "$T/o" 'secret-test-value'; }
+run 'noVNC config redacts password' test_novnc_redact
+
+test_novnc_port(){ mkdir -p "$T/labport"; echo 'services: {}' > "$T/labport/compose.yaml"; echo NOVNC_PORT=65536 > "$T/labport/.env"; : > "$L"; ! CV_NOVNC_LAB_DIR="$T/labport" bash "$(h cv-novnc)" open >"$T/o" 2>&1 && has "$T/o" 'not a valid TCP port' && ! grep -Fq 'open ' "$L"; }
+run 'noVNC rejects invalid port before opening browser' test_novnc_port
+
+test_novnc_local(){ mkdir -p "$T/lablocal"; echo 'services: {}' > "$T/lablocal/compose.yaml"; echo NOVNC_PORT=6091 > "$T/lablocal/.env"; : > "$L"; CV_NOVNC_LAB_DIR="$T/lablocal" bash "$(h cv-novnc)" open && has "$L" 'http://localhost:6091/vnc.html'; }
+run 'noVNC opens configured localhost URL' test_novnc_local
+
+test_dynamo_no_tty(){ : > "$L"; "$(h cv-aws-dynamodb-backup)" cv-test us-east-2 </dev/null >"$T/o" 2>&1; has "$L" describe-table && not_has "$L" create-backup && has "$T/o" Cancelled; }
+run 'DynamoDB backup requires interactive approval' test_dynamo_no_tty
+
+test_changeset(){ : > "$L"; "$(h cv-aws-changeset)" cv-test us-east-2 >/dev/null; has "$L" describe-change-set && not_has "$L" execute-change-set; }
+run 'Change-set inspection never executes a change set' test_changeset
+
+test_verify_args(){ : > "$L"; ! "$(h cv-verify)" --browser safari >/dev/null 2>&1 && ! env -u STAGING_BASE_URL "$(h cv-verify)" --staging-smoke >/dev/null 2>&1 && [[ ! -s "$L" ]]; }
+run 'Linux verifier validates options before Docker' test_verify_args
+
+test_verify_config(){ mkdir -p "$T/proj" "$T/cfg"; echo '{}' > "$T/proj/package.json"; echo '{}' > "$T/proj/package-lock.json"; echo playwright==1.65.2 > "$T/proj/requirements-e2e.txt"; XDG_CONFIG_HOME="$T/cfg" "$(h cv-verify)" --set-project "$T/proj" >/dev/null; python3 - "$T/cfg/collectors-vault/project-dir" <<'PY'
+import os,stat,sys
+assert stat.S_IMODE(os.stat(sys.argv[1]).st_mode)==0o600
+PY
+}
+run 'Verifier validates project files and writes private config' test_verify_config
+
+test_config_check(){ mkdir -p "$T/json/src" "$T/json/node_modules/p" "$T/json/dist"; echo '{"ok":true}' > "$T/json/good.json"; echo '{bad' > "$T/json/src/bad.json"; echo '{bad' > "$T/json/node_modules/p/ignored.json"; echo '{bad' > "$T/json/dist/ignored.json"; ! "$(h cv-config-check)" "$T/json" >"$T/o" 2>&1 && has "$T/o" '[INVALID] ./src/bad.json' && not_has "$T/o" ignored.json; }
+run 'JSON checker detects invalid source JSON and prunes generated folders' test_config_check
+
+test_report(){ mkdir -p "$T/report-repo" "$T/reports"; CV_REPORT_DIR="$T/reports" "$(h cv-report-json)" "$T/report-repo" > "$T/path"; python3 - "$(cat "$T/path")" <<'PY'
+import json,os,stat,sys
+p=sys.argv[1]
+with open(p) as f: d=json.load(f)
+assert d["project"] and d["generated_at"]
+assert stat.S_IMODE(os.stat(p).st_mode)==0o600
+PY
+}
+run 'JSON report parses and has mode 600' test_report
+
+test_inventory(){ local n; for n in cv-self-test cv-integration-test cv-hardening-test cv-status cv-snapshot cv-doctor cv-test cv-preflight cv-release-check cv-verify cv-deploy cv-aws-whoami cv-aws-audit cv-aws-stack cv-aws-lambda cv-aws-api cv-space cv-large-files cv-network cv-docker cv-novnc cv-check-git cv-git-recovery cv-backup cv-backup-verify cv-cleanup-preview cv-clean-generated cv-aws-iam cv-aws-cost cv-aws-backup-inventory cv-aws-changeset cv-vault-integrity cv-config-check cv-node-audit cv-playwright cv-mac-backup cv-mac-startup cv-pi-health cv-report-json cv-recovery-plan cv-data-backup cv-data-verify cv-data-restore-drill cv-aws-recovery-inventory cv-aws-dynamodb-backup; do [[ -f "$D/$n" ]] || { echo "Missing helper: $n" >&2; return 1; }; done; }
+run 'All expected toolkit helper scripts exist' test_inventory
+
+printf '\n===== CV HARDENING TEST RESULTS =====\nPassed: %d\nFailed: %d\n' "$P" "$F"
+printf 'Isolated fixtures and mocked commands only; no live AWS, Docker engine, SSH, Time Machine, or deployment.\n'
+(( F == 0 )) || exit 1
+echo 'CV hardening tests PASSED.'

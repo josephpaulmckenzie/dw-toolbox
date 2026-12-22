@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+PROJECT="${1:-$PWD}"
+PROJECT="${PROJECT/#\~/$HOME}"
+if [[ ! -d "$PROJECT" ]]; then
+  printf '\033[31m✗ Project directory not found:\033[0m %s\n' "$PROJECT"
+  exit 2
+fi
+PROJECT="$(cd "$PROJECT" && pwd)"
+cd "$PROJECT"
+
+# Colors (disabled when output is not a terminal or NO_COLOR is set)
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
+  C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_RED=$'\033[31m'
+  C_CYAN=$'\033[36m'; C_BLUE=$'\033[34m'
+else
+  C_RESET=''; C_BOLD=''; C_DIM=''; C_GREEN=''; C_YELLOW=''; C_RED=''; C_CYAN=''; C_BLUE=''
+fi
+
+section() { printf '\n%s%s%s\n' "$C_BOLD$C_CYAN" "$1" "$C_RESET"; }
+kv() { printf '  %-18s %s\n' "$1" "$2"; }
+good() { printf '  %s✓%s %s\n' "$C_GREEN" "$C_RESET" "$1"; }
+warn() { printf '  %s!%s %s\n' "$C_YELLOW" "$C_RESET" "$1"; }
+bad() { printf '  %s✗%s %s\n' "$C_RED" "$C_RESET" "$1"; }
+
+printf '%s╭──────────────────────────────────────────────╮%s\n' "$C_CYAN" "$C_RESET"
+printf '%s│              CV MISSION BRIEF                │%s\n' "$C_BOLD" "$C_RESET"
+printf '%s╰──────────────────────────────────────────────╯%s\n' "$C_CYAN" "$C_RESET"
+
+section "PROJECT"
+kv "Name" "$(basename "$PROJECT")"
+kv "Path" "$PROJECT"
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  BRANCH="$(git branch --show-current)"
+  kv "Branch" "${BRANCH:-detached HEAD}"
+  if [[ -n "$BRANCH" ]]; then
+    if git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>&1; then
+      UPSTREAM="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}')"
+      COUNTS="$(git rev-list --left-right --count "$UPSTREAM...HEAD" 2>/dev/null || echo '0 0')"
+      BEHIND="$(awk '{print $1}' <<< "$COUNTS")"
+      AHEAD="$(awk '{print $2}' <<< "$COUNTS")"
+      kv "Upstream" "$UPSTREAM"
+      kv "Ahead / behind" "$AHEAD / $BEHIND"
+      [[ "$AHEAD" -gt 0 ]] && warn "$AHEAD commit(s) ahead of upstream"
+      [[ "$BEHIND" -gt 0 ]] && warn "$BEHIND commit(s) behind upstream"
+    else
+      warn "No upstream tracking branch"
+      AHEAD="0"; BEHIND="0"
+    fi
+  fi
+  if [[ -n "$(git status --porcelain)" ]]; then
+    warn "Working tree has changes"
+    git status --short | sed 's/^/    /'
+    DIRTY=1
+  else
+    good "Working tree clean"
+    DIRTY=0
+  fi
+  kv "Latest commit" "$(git log -1 --format='%h %s' 2>/dev/null || echo 'Unavailable')"
+else
+  warn "Not a Git repository"
+  BRANCH=""; DIRTY=0; AHEAD=0; BEHIND=0
+fi
+
+section "TOOLCHAIN"
+if [[ -f .nvmrc ]]; then
+  kv "Node pin" "$(tr -d '\r\n' < .nvmrc)"
+else
+  kv "Node pin" "No .nvmrc"
+fi
+if command -v node >/dev/null 2>&1; then
+  kv "Node" "$(node --version)"
+else
+  bad "Node is not installed or not on PATH"
+fi
+if command -v npm >/dev/null 2>&1; then
+  kv "npm" "$(npm --version)"
+fi
+for tool in pnpm yarn bun; do
+  if command -v "$tool" >/dev/null 2>&1; then kv "$tool" "$(command -v "$tool")"; fi
+done
+[[ -d node_modules ]] && good "node_modules present" || warn "node_modules missing"
+[[ -f tsconfig.json ]] && good "TypeScript config present" || true
+[[ -f README.md ]] && good "README present" || true
+
+section "PROJECT SCRIPTS"
+if [[ -f package.json ]] && command -v node >/dev/null 2>&1; then
+  node <<'NODE'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const scripts = pkg.scripts || {};
+const preferred = ['check', 'typecheck', 'lint', 'test', 'build', 'build:lambda-web', 'test:e2e', 'verify'];
+const seen = new Set();
+for (const name of preferred) {
+  if (scripts[name] && !seen.has(name)) {
+    console.log(`  ${name.padEnd(20)} ${scripts[name]}`);
+    seen.add(name);
+  }
+}
+const remaining = Object.keys(scripts).filter(name => !seen.has(name)).sort();
+if (remaining.length) {
+  console.log('  Other scripts:');
+  for (const name of remaining) console.log(`    ${name.padEnd(18)} ${scripts[name]}`);
+}
+if (!Object.keys(scripts).length) console.log('  No npm scripts found');
+NODE
+else
+  warn "package.json or Node unavailable"
+fi
+
+section "GITHUB / CI"
+if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+  good "GitHub CLI authenticated"
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1 && [[ -n "${BRANCH:-}" ]]; then
+    PR_INFO="$(gh pr view --json number,title,state,url 2>/dev/null || true)"
+    if [[ -n "$PR_INFO" ]]; then
+      node -e 'const p=JSON.parse(process.argv[1]); console.log(`  PR #${p.number}: ${p.title}\n  ${p.state} · ${p.url}`)' "$PR_INFO"
+      CHECKS="$(gh pr checks 2>&1 || true)"
+      printf '%s\n' "$CHECKS" | sed 's/^/  /'
+    else
+      warn "No PR found for current branch"
+    fi
+    RUN_INFO="$(gh run list --branch "$BRANCH" --limit 1 --json status,conclusion,name,workflow,createdAt,url 2>/dev/null || echo '[]')"
+    node -e '
+      const runs=JSON.parse(process.argv[1]||"[]");
+      if(!runs.length){console.log("  No recent GitHub Actions run found for this branch");process.exit(0)}
+      const r=runs[0]; console.log(`  Latest run: ${r.workflow||r.name} — ${r.status}${r.conclusion?"/"+r.conclusion:""}\n  ${r.url}`)
+    ' "$RUN_INFO"
+  fi
+else
+  warn "GitHub CLI unavailable or not authenticated (gh auth login)"
+fi
+
+section "MISSION RECOMMENDATION"
+if [[ "${DIRTY:-0}" == "1" ]]; then
+  printf '  %s→%s Review the working-tree changes, then run the relevant tests.\n' "$C_BOLD" "$C_RESET"
+elif [[ "${BEHIND:-0}" -gt 0 ]]; then
+  printf '  %s→%s Bring the branch up to date with its upstream before continuing.\n' "$C_BOLD" "$C_RESET"
+elif [[ "${AHEAD:-0}" -gt 0 ]]; then
+  printf '  %s→%s Push the branch and open/update its pull request.\n' "$C_BOLD" "$C_RESET"
+elif [[ -n "${BRANCH:-}" && "$BRANCH" != "main" && "$BRANCH" != "master" ]]; then
+  printf '  %s→%s Check the PR and CI status; decide whether this branch is ready to merge.\n' "$C_BOLD" "$C_RESET"
+else
+  printf '  %s→%s Main is clean. Pick the next task and create a feature branch.\n' "$C_BOLD" "$C_RESET"
+fi
+printf '\n%sMission briefing complete.%s\n' "$C_DIM" "$C_RESET"

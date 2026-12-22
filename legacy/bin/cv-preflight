@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+failed=0
+printf 'Preflight: %s\n' "$repo"
+for f in package.json package-lock.json; do
+  if [[ -f "$f" ]]; then echo "[OK] $f"; else echo "[FAIL] missing $f"; failed=1; fi
+done
+if [[ -f package.json ]]; then
+  node -e 'const p=require("./package.json"); const needed=["check","test"]; for(const s of needed) if(!p.scripts?.[s]) {console.error("Missing npm script:",s); process.exitCode=1}' || failed=1
+fi
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "[FAIL] not a Git repository"; failed=1; }
+git diff --check || failed=1
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "[WARN] working tree has changes; review before release"
+else
+  echo "[OK] working tree clean"
+fi
+if [[ -f .nvmrc ]]; then printf 'Pinned Node version: '; cat .nvmrc; fi
+if ((failed)); then exit 1; fi
+echo "Preflight checks completed. Warnings require human review."

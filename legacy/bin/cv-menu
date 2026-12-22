@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+while true; do
+  cat <<'MENU'
+=== CV TOOLKIT ===
+1) System diagnostics (cv-doctor)
+2) Project workflows (cv-project)
+3) Backup current Git repo (cv-backup)
+4) Safe cleanup (cv-clean)
+5) AWS read-only status (cv-aws)
+6) Verify Collector's Vault (cv-verify)
+7) Deploy Collector's Vault (cv-deploy)
+8) Recovery diagnostics (cv-recover)
+9) Disk usage (cv-space)
+10) Check port(s) (cv-port)
+11) Environment snapshot (cv-env)
+12) Git snapshot (cv-git)
+0) Exit
+MENU
+  read -r -p "Choose: " choice
+  case "$choice" in
+    1) cv-doctor ;;
+    2) cv-project ;;
+    3) cv-backup ;;
+    4) cv-clean ;;
+    5) cv-aws ;;
+    6) cv-verify ;;
+    7) cv-deploy ;;
+    8) cv-recover ;;
+    9) cv-space ;;
+    10) read -r -p "Port (blank for all): " p; if [[ -n "$p" ]]; then cv-port "$p"; else cv-port; fi ;;
+    11) cv-env ;;
+    12) cv-git ;;
+    0) exit 0 ;;
+    *) echo "Invalid choice." ;;
+  esac
+  echo
+  read -r -p "Press Enter to return to menu..." _
+done

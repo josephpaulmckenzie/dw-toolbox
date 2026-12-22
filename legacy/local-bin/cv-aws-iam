@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+region="${1:-${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-2}}}"
+echo "AWS IAM inventory (metadata only; no policy documents or secrets)"
+aws sts get-caller-identity --output table
+echo
+aws iam get-account-summary --output table
+echo
+echo "Roles (first 100):"
+aws iam list-roles --max-items 100 --query 'Roles[].{Name:RoleName,Created:CreateDate,Path:Path}' --output table
+echo
+echo "Customer-managed policies (first 100):"
+aws iam list-policies --scope Local --max-items 100 --query 'Policies[].{Name:PolicyName,Arn:Arn,Updated:UpdateDate,Attached:AttachmentCount}' --output table
+echo
+echo "IAM is global; region argument '$region' is informational only."
+echo "No IAM policy content, credentials, or access keys were retrieved."

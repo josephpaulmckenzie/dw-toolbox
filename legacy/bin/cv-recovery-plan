@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+out="${CV_REPORT_DIR:-$HOME/Library/Logs/cv-toolkit}"
+mkdir -p "$out"
+report="$out/recovery-readiness-$(date '+%Y%m%d-%H%M%S').txt"
+{
+  echo "Collector's Vault Recovery Readiness"
+  echo "Generated: $(date)"
+  echo "Repository: $repo"
+  echo
+  echo "=== LOCAL BACKEND CONFIGURATION (names only; values are not printed) ==="
+  if [[ -f .env.example ]]; then echo ".env.example present"; fi
+  if [[ -f infrastructure/template.yaml ]]; then echo "CloudFormation template present"; fi
+  if [[ -f package.json ]]; then
+    node - <<'NODE'
+const p = require("./package.json");
+console.log("Package:", p.name, p.version);
+console.log("Relevant scripts:", Object.keys(p.scripts || {}).filter(k => /backup|test|build|deploy|typecheck/i.test(k)).join(", ") || "none detected");
+NODE
+  fi
+  echo
+  echo "=== STORAGE-RELATED CONFIGURATION KEYS ==="
+  grep -RhoE 'CATALOG_STORAGE_BACKEND|CATALOG_[A-Z0-9_]*PATH|UPLOAD_[A-Z0-9_]*PATH|S3_[A-Z0-9_]*BUCKET|DYNAMODB_[A-Z0-9_]*TABLE' \
+    --include='*.ts' --include='*.js' --include='*.json' --include='*.yaml' --include='*.yml' src infrastructure 2>/dev/null |
+    sort -u || true
+  echo
+  echo "=== LOCAL CANDIDATE DIRECTORIES (review manually) ==="
+  for d in data uploads catalog .data; do [[ -e "$d" ]] && du -sh "$d" 2>/dev/null; done
+  echo
+  echo "=== GIT STATE ==="
+  git status --short --branch
+  echo
+  echo "=== AWS IDENTITY ==="
+  aws sts get-caller-identity --output json 2>&1 || echo "AWS identity unavailable; no AWS credentials or permissions."
+  echo
+  echo "This report does not read .env contents, secret values, catalog records, or database items."
+  echo "It does not create backups or change cloud resources."
+} > "$report"
+chmod 600 "$report"
+echo "Recovery readiness report saved: $report"

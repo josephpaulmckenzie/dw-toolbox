@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+mkdir -p "${CV_REPORT_DIR:-$HOME/Library/Logs/cv-toolkit}"
+out="${CV_REPORT_DIR:-$HOME/Library/Logs/cv-toolkit}/project-report-$(date '+%Y%m%d-%H%M%S').json"
+python3 - "$repo" "$out" <<'PY'
+import json, os, platform, subprocess, sys
+repo, out = sys.argv[1:]
+def run(args, cwd=None):
+    try:
+        return subprocess.run(args, cwd=cwd, text=True, capture_output=True, timeout=12).stdout.strip()
+    except Exception as e:
+        return f"unavailable: {e}"
+data = {
+  "project": repo,
+  "generated_at": __import__("datetime").datetime.now().astimezone().isoformat(),
+  "platform": platform.platform(),
+  "python": platform.python_version(),
+  "node": run(["node", "--version"]),
+  "npm": run(["npm", "--version"]),
+  "git_branch": run(["git", "branch", "--show-current"], repo),
+  "git_commit": run(["git", "rev-parse", "HEAD"], repo),
+  "git_status": run(["git", "status", "--short", "--branch"], repo),
+  "disk": run(["df", "-h", os.path.expanduser("~")]),
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+os.chmod(out, 0o600)
+print(out)
+PY

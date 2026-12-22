@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Mac-side launcher for the authoritative Docker-based staging deployment.
+# All AWS authentication, review, approval, execution, and health checks happen
+# inside cv-toolkit-deploy. This script intentionally contains no AWS logic.
+
+set -Eeuo pipefail
+
+readonly SCRIPT_NAME="${0##*/}"
+readonly CONTAINER_NAME="${CV_TOOLKIT_CONTAINER:-cv-toolkit-deploy}"
+
+usage() {
+  cat <<'USAGE'
+cv-deploy - launch Collector's Vault staging deployment in the CV Toolkit container
+
+Usage:
+  cv-deploy [options]
+
+This Mac-side command forwards every argument to:
+  docker exec -it cv-toolkit-deploy cv-deploy [options]
+
+Common commands:
+  cv-deploy --help
+  cv-deploy
+  cv-deploy --resume CHANGE_SET_NAME
+
+The container's deployment program is authoritative. It checks the AWS account,
+assumes the dedicated staging preparation and execution roles, prepares and
+reviews a CloudFormation change set, requires the exact approval phrase it
+displays, executes only after approval, and checks the public /health endpoint.
+
+Safety:
+  - This launcher does not call AWS or CloudFormation from macOS.
+  - No deployment is approved by this launcher.
+  - Resume only a change set that is still pending and has not been executed.
+  - Do not resume a change set after a successful deployment.
+  - The normal next deployment command is simply: cv-deploy
+
+Container selection:
+  CV_TOOLKIT_CONTAINER overrides the default container name
+  (cv-toolkit-deploy) when explicitly needed.
+USAGE
+}
+
+fail() {
+  printf '\nERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  if command -v docker >/dev/null 2>&1 \
+    && docker info >/dev/null 2>&1 \
+    && docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1 \
+    && [[ "$(docker inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || true)" == "running" ]]; then
+    exec docker exec "$CONTAINER_NAME" cv-deploy "$@"
+  fi
+  usage
+  exit 0
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+  fail "Docker CLI was not found. Start/install Docker Desktop or Colima, then retry."
+fi
+
+if ! docker info >/dev/null 2>&1; then
+  fail "Docker is not available. Start Docker Desktop or Colima, then retry."
+fi
+
+if ! docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+  fail "Container '$CONTAINER_NAME' was not found. Check the CV Toolkit installation."
+fi
+
+container_state="$(docker inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+if [[ "$container_state" != "running" ]]; then
+  fail "Container '$CONTAINER_NAME' is not running (state: ${container_state:-unknown}). Start it with: docker start $CONTAINER_NAME"
+fi
+
+exec docker exec -it "$CONTAINER_NAME" cv-deploy "$@"

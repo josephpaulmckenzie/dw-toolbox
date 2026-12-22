@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage(){ echo 'Usage: cv-clean [--apply] [--docker] [--npm] [--all]'; echo 'Preview is default. --apply performs selected cleanup after confirmation.'; }
+apply=0; docker_clean=0; npm_clean=0
+for arg in "$@"; do case "$arg" in --apply) apply=1;; --docker) docker_clean=1;; --npm) npm_clean=1;; --all) docker_clean=1; npm_clean=1;; -h|--help) usage; exit 0;; *) echo "Unknown option: $arg"; usage; exit 2;; esac; done
+printf 'CV Clean — preview%s\n' "$([[ $apply -eq 1 ]] && echo ' / APPLY')"
+items=()
+if [[ $npm_clean -eq 1 ]]; then for p in "$HOME/.npm/_cacache" "$HOME/.cache/npm"; do [[ -d "$p" ]] && items+=("$p"); done; fi
+if [[ $docker_clean -eq 1 ]] && command -v docker >/dev/null 2>&1; then echo; docker system df 2>/dev/null || true; fi
+if [[ ${#items[@]} -eq 0 ]]; then echo 'No selected cache directories found.'; else for p in "${items[@]}"; do du -sh "$p" 2>/dev/null || true; echo "  $p"; done; fi
+if [[ $docker_clean -eq 1 ]]; then echo 'Docker cleanup selected: unused build cache only (containers/images/volumes are not removed).'; fi
+[[ $apply -eq 1 ]] || { echo; echo 'Preview only. Add --apply to proceed.'; exit 0; }
+echo; read -r -p 'Delete listed npm cache directories and prune Docker build cache? [y/N] ' ans
+[[ "$ans" =~ ^[Yy]$ ]] || { echo 'Cancelled.'; exit 0; }
+for p in "${items[@]}"; do rm -rf -- "$p"; echo "Removed: $p"; done
+if [[ $docker_clean -eq 1 ]] && command -v docker >/dev/null 2>&1; then docker builder prune; fi
+echo 'Cleanup complete.'

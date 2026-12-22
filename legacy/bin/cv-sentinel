@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+PROJECT="${1:-$PWD}"
+PROJECT="${PROJECT/#\~/$HOME}"
+if [[ ! -d "$PROJECT" ]]; then
+  printf 'Project directory not found: %s\n' "$PROJECT" >&2
+  exit 2
+fi
+PROJECT="$(cd "$PROJECT" && pwd)"
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  RESET=$'\033[0m'; BOLD=$'\033[1m'; DIM=$'\033[2m'
+  GREEN=$'\033[32m'; YELLOW=$'\033[33m'; RED=$'\033[31m'; CYAN=$'\033[36m'; BLUE=$'\033[34m'
+else
+  RESET=''; BOLD=''; DIM=''; GREEN=''; YELLOW=''; RED=''; CYAN=''; BLUE=''
+fi
+
+PASS=0; WARN=0; FAIL=0; SCORE=100
+checks=()
+issues=()
+recommendations=()
+
+add_check() {
+  local status="$1" label="$2" detail="$3"
+  checks+=("$status|$label|$detail")
+  case "$status" in
+    PASS) PASS=$((PASS+1)) ;;
+    WARN) WARN=$((WARN+1)); SCORE=$((SCORE-5)); issues+=("$label: $detail") ;;
+    FAIL) FAIL=$((FAIL+1)); SCORE=$((SCORE-15)); issues+=("$label: $detail") ;;
+  esac
+}
+recommend() { recommendations+=("$1"); }
+
+project="$(basename "$PROJECT")"
+branch="unknown"; dirty_count=0; upstream=""; ahead=0; behind=0; git_ok=0
+if git -C "$PROJECT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git_ok=1
+  branch="$(git -C "$PROJECT" branch --show-current)"
+  [[ -z "$branch" ]] && branch="detached HEAD"
+  dirty_count="$(git -C "$PROJECT" status --porcelain | wc -l | tr -d ' ')"
+  upstream="$(git -C "$PROJECT" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+  if [[ -n "$upstream" ]]; then
+    counts="$(git -C "$PROJECT" rev-list --left-right --count "$upstream...HEAD" 2>/dev/null || echo '0 0')"
+    behind="$(awk '{print $1}' <<< "$counts")"
+    ahead="$(awk '{print $2}' <<< "$counts")"
+  fi
+fi
+
+node_version="$(node --version 2>/dev/null || echo unavailable)"
+npm_version="$(npm --version 2>/dev/null || echo unavailable)"
+node_pin=""
+[[ -f "$PROJECT/.nvmrc" ]] && node_pin="$(tr -d '\r\n' < "$PROJECT/.nvmrc")"
+
+printf '%s╭──────────────────────────────────────────────────────────────────────╮%s\n' "$CYAN" "$RESET"
+printf '%s│                         CV SENTINEL                                 │%s\n' "$BOLD" "$RESET"
+printf '%s│                    DEVELOPMENT HEALTH SCAN                          │%s\n' "$CYAN" "$RESET"
+printf '%s╰──────────────────────────────────────────────────────────────────────╯%s\n' "$CYAN" "$RESET"
+printf '\n%sPROJECT%s\n' "$BOLD$BLUE" "$RESET"
+printf '  %-16s %s\n' "Name:" "$project"
+printf '  %-16s %s\n' "Path:" "$PROJECT"
+printf '  %-16s %s\n' "Branch:" "$branch"
+printf '  %-16s %s\n' "Node:" "$node_version"
+printf '  %-16s %s\n' "Node pin:" "${node_pin:-none}"
+printf '  %-16s %s\n' "npm:" "$npm_version"
+
+# Git checks
+if (( git_ok )); then
+  add_check PASS "Git repository" "Repository detected"
+  if (( dirty_count == 0 )); then
+    add_check PASS "Working tree" "Clean"
+  else
+    add_check WARN "Working tree" "$dirty_count changed/untracked item(s)"
+    recommend "Review changes with git diff and git status"
+  fi
+  if [[ -n "$upstream" ]]; then
+    if (( behind > 0 )); then
+      add_check WARN "Upstream sync" "$behind commit(s) behind; $ahead ahead"
+      recommend "Fetch and review upstream divergence before continuing"
+    elif (( ahead > 0 )); then
+      add_check WARN "Upstream sync" "$ahead commit(s) ahead; 0 behind"
+      recommend "Push branch and verify CI"
+    else
+      add_check PASS "Upstream sync" "Up to date"
+    fi
+  else
+    add_check WARN "Upstream sync" "No tracking branch configured"
+    recommend "Set an upstream branch when ready to share this branch"
+  fi
+  if [[ "$branch" == "main" || "$branch" == "master" ]]; then
+    add_check WARN "Branch safety" "On primary branch"
+    recommend "Create a feature branch before making changes"
+  else
+    add_check PASS "Branch safety" "Working on non-primary branch"
+  fi
+else
+  add_check WARN "Git repository" "Not a Git repository"
+fi
+
+# Node and package checks
+if command -v node >/dev/null 2>&1; then
+  add_check PASS "Node installed" "$node_version"
+else
+  add_check FAIL "Node installed" "Node is missing from PATH"
+  recommend "Install or activate the project's required Node version"
+fi
+if [[ -n "$node_pin" && "$node_version" != "v$node_pin" && "$node_version" != "$node_pin" ]]; then
+  add_check WARN "Node version pin" "Expected $node_pin; active $node_version"
+  recommend "Run nvm use in the project directory"
+else
+  add_check PASS "Node version pin" "${node_pin:-No pin configured}"
+fi
+if [[ -f "$PROJECT/package.json" ]]; then
+  add_check PASS "package.json" "Present"
+else
+  add_check WARN "package.json" "Not found"
+fi
+if [[ -f "$PROJECT/package-lock.json" ]]; then
+  add_check PASS "Lockfile" "package-lock.json present"
+elif [[ -f "$PROJECT/pnpm-lock.yaml" ]]; then
+  add_check PASS "Lockfile" "pnpm-lock.yaml present"
+elif [[ -f "$PROJECT/yarn.lock" ]]; then
+  add_check PASS "Lockfile" "yarn.lock present"
+else
+  add_check WARN "Lockfile" "No recognized lockfile"
+  recommend "Add and commit a dependency lockfile"
+fi
+if [[ -d "$PROJECT/node_modules" ]]; then
+  add_check PASS "Dependencies" "node_modules present"
+else
+  add_check WARN "Dependencies" "node_modules missing"
+  recommend "Install locked dependencies with npm ci"
+fi
+
+# Important project files
+for file in tsconfig.json README.md .gitignore; do
+  if [[ -f "$PROJECT/$file" ]]; then
+    add_check PASS "Project file" "$file"
+  else
+    [[ "$file" == "README.md" || "$file" == ".gitignore" ]] && add_check WARN "Project file" "$file missing"
+  fi
+done
+
+# Script inventory and quick static checks
+if [[ -f "$PROJECT/package.json" ]]; then
+  script_info="$(cd "$PROJECT" && node -e '
+    const p=require("./package.json"); const s=p.scripts||{};
+    const preferred=["check","typecheck","lint","test","build","build:lambda-web","test:e2e","verify"];
+    console.log(preferred.filter(k=>s[k]).join(","));
+    console.log(s.test||"");
+    console.log(s.typecheck||s.check||"");
+    console.log(s.build||"");
+  ' 2>/dev/null || printf '\n\n\n')"
+  preferred="$(sed -n '1p' <<< "$script_info")"
+  test_script="$(sed -n '2p' <<< "$script_info")"
+  type_script="$(sed -n '3p' <<< "$script_info")"
+  build_script="$(sed -n '4p' <<< "$script_info")"
+  if [[ -n "$test_script" ]]; then
+    add_check PASS "Test script" "$test_script"
+  else
+    add_check WARN "Test script" "No npm test script detected"
+  fi
+  [[ -n "$type_script" ]] && add_check PASS "Type check script" "$type_script" || true
+  [[ -n "$build_script" ]] && add_check PASS "Build script" "$build_script" || true
+  printf '\n%sAVAILABLE VERIFICATION%s\n' "$BOLD$BLUE" "$RESET"
+  if [[ -n "$preferred" ]]; then
+    IFS=',' read -ra scripts <<< "$preferred"
+    for name in "${scripts[@]}"; do
+      printf '  %s•%s npm run %s\n' "$CYAN" "$RESET" "$name"
+    done
+  else
+    printf '  No preferred scripts detected.\n'
+  fi
+fi
+
+# GitHub CLI checks
+printf '\n%sEXTERNAL SERVICES%s\n' "$BOLD$BLUE" "$RESET"
+if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+  add_check PASS "GitHub CLI" "Installed and authenticated"
+  if (( git_ok )) && [[ -n "$branch" && "$branch" != "detached HEAD" ]]; then
+    pr_json="$(gh -R "$PROJECT" pr view --json number,title,state,url 2>/dev/null || true)"
+    if [[ -n "$pr_json" ]]; then
+      pr_line="$(node -e 'const p=JSON.parse(process.argv[1]); console.log(`#${p.number} ${p.state}: ${p.title}`)' "$pr_json" 2>/dev/null || echo 'PR found')"
+      add_check PASS "Pull request" "$pr_line"
+      checks_out="$(gh -R "$PROJECT" pr checks 2>&1 || true)"
+      if grep -qiE 'fail|error' <<< "$checks_out"; then
+        add_check FAIL "PR checks" "One or more checks appear failed"
+        recommend "Inspect failing checks with gh pr checks and gh run view"
+      elif grep -qiE 'pending|in progress|queued' <<< "$checks_out"; then
+        add_check WARN "PR checks" "Checks still running"
+        recommend "Wait for CI to complete before merging"
+      else
+        add_check PASS "PR checks" "No reported failures or pending checks"
+      fi
+    else
+      add_check WARN "Pull request" "No PR detected for current branch"
+    fi
+  fi
+else
+  add_check WARN "GitHub CLI" "gh unavailable or not authenticated"
+fi
+
+if command -v aws >/dev/null 2>&1; then
+  aws_identity="$(aws sts get-caller-identity --output text --query 'Arn' 2>/dev/null || true)"
+  if [[ -n "$aws_identity" ]]; then
+    add_check PASS "AWS CLI identity" "$aws_identity"
+  else
+    add_check WARN "AWS CLI identity" "CLI installed but identity could not be resolved"
+  fi
+else
+  add_check WARN "AWS CLI" "Not installed"
+fi
+
+# Summary
+(( SCORE < 0 )) && SCORE=0
+printf '\n%sHEALTH SUMMARY%s\n' "$BOLD$BLUE" "$RESET"
+if (( SCORE >= 90 )); then
+  health="${GREEN}HEALTHY${RESET}"
+elif (( SCORE >= 70 )); then
+  health="${YELLOW}ATTENTION${RESET}"
+else
+  health="${RED}NEEDS WORK${RESET}"
+fi
+printf '  Score: %s%d/100%s  Status: %b\n' "$BOLD" "$SCORE" "$RESET" "$health"
+printf '  Checks: %s%d passed%s · %s%d warnings%s · %s%d failures%s\n' "$GREEN" "$PASS" "$RESET" "$YELLOW" "$WARN" "$RESET" "$RED" "$FAIL" "$RESET"
+
+if ((${#issues[@]})); then
+  printf '\n%sISSUES DETECTED%s\n' "$BOLD$YELLOW" "$RESET"
+  for issue in "${issues[@]}"; do printf '  %s!%s %s\n' "$YELLOW" "$RESET" "$issue"; done
+else
+  printf '\n%sNo issues detected by the available checks.%s\n' "$GREEN" "$RESET"
+fi
+
+if ((${#recommendations[@]})); then
+  printf '\n%sRECOMMENDED NEXT ACTIONS%s\n' "$BOLD$CYAN" "$RESET"
+  unique=()
+  for item in "${recommendations[@]}"; do
+    seen=0
+    for existing in "${unique[@]}"; do [[ "$existing" == "$item" ]] && seen=1; done
+    (( seen == 0 )) && unique+=("$item")
+  done
+  for i in "${!unique[@]}"; do printf '  %d. %s\n' "$((i+1))" "${unique[$i]}"; done
+else
+  printf '\n%sNo immediate action recommended.%s\n' "$GREEN" "$RESET"
+fi
+
+printf '\n%sSentinel scan complete. No files or services were modified.%s\n' "$DIM" "$RESET"

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+printf 'Filesystem capacity:\n'
+df -h "$HOME" /
+printf '\nLargest immediate directories under home (read-only):\n'
+du -sh "$HOME"/* "$HOME"/.[!.]* 2>/dev/null | sort -h | tail -20 || true
+printf '\nCommon developer cache sizes:\n'
+for p in "$HOME/Library/Caches" "$HOME/.npm" "$HOME/.cache" "$HOME/.docker" "$HOME/.colima"; do
+  [[ -e "$p" ]] && du -sh "$p" 2>/dev/null || true
+done
+printf '\nNo files were deleted.\n'

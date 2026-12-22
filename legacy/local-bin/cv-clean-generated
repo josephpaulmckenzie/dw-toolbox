@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+targets=(tests/e2e/__pycache__ .pytest_cache .mypy_cache)
+printf 'Only these generated test caches may be removed:\n'
+for p in "${targets[@]}"; do [[ -e "$p" ]] && du -sh "$p" || true; done
+cv_confirm "Remove the listed cache directories from $repo?" || { echo "Cancelled."; exit 0; }
+for p in "${targets[@]}"; do
+  if [[ -d "$p" ]]; then rm -rf -- "$p"; printf 'Removed %s\n' "$p"; fi
+done
+echo "Cleanup complete. No source, user data, dependencies, build output, or AWS resources were touched."

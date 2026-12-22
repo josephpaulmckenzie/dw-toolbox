@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  exec "$(dirname "$0")/cv" help node-audit
+fi
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+echo "Node/npm:"
+node --version
+npm --version
+echo
+echo "Lockfile consistency (npm ls may return nonzero if tree is invalid):"
+npm ls --depth=0 || true
+echo
+echo "Dependency vulnerabilities:"
+npm audit --omit=dev
+echo
+echo "Outdated direct dependencies:"
+npm outdated || true
+echo "Audit only; no package files were modified."

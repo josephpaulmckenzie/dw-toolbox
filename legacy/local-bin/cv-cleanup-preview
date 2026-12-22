@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+echo "Safe cleanup preview for $repo"
+for p in tests/e2e/__pycache__ .pytest_cache .mypy_cache; do
+  if [[ -e "$p" ]]; then du -sh "$p"; else echo "[absent] $p"; fi
+done
+echo
+echo "Nothing is removed. This deliberately excludes .tmp, node_modules, dist, uploads, catalog data, and all AWS resources."

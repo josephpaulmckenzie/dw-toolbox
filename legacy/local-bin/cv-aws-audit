@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+region="${1:-${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-2}}}"
+cv_info "AWS read-only audit — region $region"
+identity="$(aws sts get-caller-identity --output json)"
+printf '%s\n' "$identity" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("Account:",d.get("Account")); print("ARN:",d.get("Arn")); print("UserId:",d.get("UserId"))'
+printf '\nCloudFormation stacks:\n'
+aws cloudformation list-stacks --region "$region" \
+  --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE UPDATE_ROLLBACK_COMPLETE \
+  --query 'StackSummaries[].{Name:StackName,Status:StackStatus,Updated:LastUpdatedTime}' \
+  --output table
+printf '\nLambda functions (first 50):\n'
+aws lambda list-functions --region "$region" --max-items 50 \
+  --query 'Functions[].{Name:FunctionName,Runtime:Runtime,Modified:LastModified}' --output table
+printf '\nS3 buckets (account-wide names; bucket regions queried separately):\n'
+aws s3api list-buckets --query 'Buckets[].Name' --output table
+printf '\nRead-only audit complete. This does not inspect secret values or modify resources.\n'

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+path="${1:-$HOME}"
+[[ -d "$path" ]] || { echo "Not a directory: $path" >&2; exit 2; }
+echo "Largest files over 100 MB under: $path"
+find "$path" -type f -size +100M -print0 2>/dev/null |
+  xargs -0 -r du -h 2>/dev/null | sort -h | tail -30
+echo "Read-only scan; no files were changed."

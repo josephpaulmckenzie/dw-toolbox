@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_cv-common"
+repo="$(cv_repo "${1:-}")"
+cd "$repo"
+echo "Python:"
+python3 --version 2>&1 || true
+echo
+echo "Playwright package:"
+python3 -m playwright --version 2>&1 || true
+echo
+echo "Installed browser cache:"
+if [[ -d "$HOME/Library/Caches/ms-playwright" ]]; then
+  du -sh "$HOME/Library/Caches/ms-playwright"
+elif [[ -d "$HOME/.cache/ms-playwright" ]]; then
+  du -sh "$HOME/.cache/ms-playwright"
+else
+  echo "No standard Playwright browser cache found."
+fi
+echo
+if [[ -f requirements-e2e.txt ]]; then
+  echo "E2E dependency pin:"
+  grep -i '^playwright' requirements-e2e.txt || true
+fi
+echo
+echo "E2E runner usage:"
+if [[ -f tests/e2e/run_browser_tests.py ]]; then
+  python3 tests/e2e/run_browser_tests.py --help 2>&1 | head -40 || true
+else
+  echo "tests/e2e/run_browser_tests.py not found."
+fi
+echo "Read-only diagnostics; no browser installation or package changes."

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+host="${1:-}"
+[[ -n "$host" ]] || { echo "Usage: cv-pi-health user@raspberry-pi-host" >&2; exit 2; }
+echo "Read-only Raspberry Pi health check: $host"
+ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" 'bash -s' <<'REMOTE'
+set -u
+echo "Hostname / OS:"
+hostname
+uname -a
+echo
+echo "Uptime / load:"
+uptime
+echo
+echo "Disk:"
+df -h
+echo
+echo "Memory:"
+free -h 2>/dev/null || true
+echo
+echo "Motion service:"
+systemctl is-active motion 2>&1 || true
+systemctl --no-pager --full status motion 2>&1 | head -25 || true
+echo
+echo "Recent Motion journal:"
+journalctl -u motion -n 25 --no-pager 2>&1 || true
+echo
+echo "Tailscale:"
+if command -v tailscale >/dev/null 2>&1; then tailscale status 2>&1 | head -20; else echo "Tailscale CLI not installed"; fi
+echo
+echo "Camera devices:"
+ls -l /dev/video* 2>/dev/null || echo "No /dev/video devices visible"
+REMOTE

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+archive="${1:-}"
+[[ -n "$archive" && -f "$archive" ]] || { echo "Usage: cv-data-restore-drill ENCRYPTED_ARCHIVE.age|.gpg" >&2; exit 2; }
+archive_dir="$(cd "$(dirname "$archive")" && pwd -P)"
+archive_name="$(basename "$archive")"
+archive="$archive_dir/$archive_name"
+command -v tar >/dev/null 2>&1 || exit 2
+if [[ -f "$archive.sha256" ]]; then
+  (cd "$archive_dir" && shasum -a 256 -c "$archive_name.sha256")
+else
+  echo "WARNING: no adjacent checksum file; integrity comparison will be unavailable."
+fi
+command -v python3 >/dev/null 2>&1 || { echo "python3 is required to validate archive paths." >&2; exit 2; }
+tmp_dir="$(mktemp -d)"
+tmp="$tmp_dir/payload.tar.gz"
+cleanup() { rm -rf "$tmp_dir"; }
+trap cleanup EXIT
+case "$archive" in
+  *.age) command -v age >/dev/null 2>&1 || { echo "age is required." >&2; exit 2; }
+         age --decrypt --output "$tmp" "$archive" ;;
+  *.gpg) command -v gpg >/dev/null 2>&1 || { echo "gpg is required." >&2; exit 2; }
+         gpg --quiet --decrypt --output "$tmp" "$archive" ;;
+  *) echo "Expected .age or .gpg archive." >&2; exit 2 ;;
+esac
+# Reject absolute paths and parent traversal before extraction.
+python3 - "$tmp" <<'PY'
+import sys, tarfile
+p=sys.argv[1]
+with tarfile.open(p, "r:gz") as tf:
+    for m in tf.getmembers():
+        n=m.name
+        if n.startswith("/") or any(part == ".." for part in n.split("/")):
+            raise SystemExit(f"Unsafe archive path rejected: {n}")
+        if m.issym() or m.islnk():
+            raise SystemExit(f"Link entry rejected for safety: {n}")
+        if m.isdev() or m.isfifo():
+            raise SystemExit(f"Special file entry rejected for safety: {n}")
+        if not n or n in {".", "./"}:
+            raise SystemExit("Archive root entry rejected for safety")
+PY
+dest_root="${CV_RESTORE_DRILL_DIR:-$HOME/Restore-Drills}"
+mkdir -p "$dest_root"
+dest_root="$(cd "$dest_root" && pwd -P)"
+stamp="$(date '+%Y%m%d-%H%M%S')"
+dest="$dest_root/isolated-restore-$stamp"
+mkdir -m 700 "$dest"
+tar -xzf "$tmp" -C "$dest"
+echo "Isolated restore drill extracted to:"
+echo "$dest"
+echo
+echo "Nothing was restored over your working checkout or production data."
+echo "Inspect files, compare expected content, and run application-specific validation manually."

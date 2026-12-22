@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+archive="${1:-}"
+[[ -n "$archive" && -f "$archive" ]] || { echo "Usage: cv-data-verify ENCRYPTED_ARCHIVE.age|.gpg" >&2; exit 2; }
+echo "Encrypted archive checksum:"
+if [[ -f "$archive.sha256" ]]; then
+  archive_dir="$(cd "$(dirname "$archive")" && pwd -P)"
+  archive_name="$(basename "$archive")"
+  (cd "$archive_dir" && shasum -a 256 -c "$archive_name.sha256")
+else
+  echo "WARNING: adjacent checksum file not found; cannot compare against a recorded digest."
+  shasum -a 256 "$archive"
+fi
+case "$archive" in
+  *.age) command -v age >/dev/null 2>&1 || { echo "age is required to test decryption." >&2; exit 2; }
+         tmp_dir="$(mktemp -d)"; trap 'rm -rf "$tmp_dir"' EXIT
+         tmp="$tmp_dir/payload.tar.gz"
+         age --decrypt --output "$tmp" "$archive"
+         tar -tzf "$tmp" >/dev/null ;;
+  *.gpg) command -v gpg >/dev/null 2>&1 || { echo "gpg is required to test decryption." >&2; exit 2; }
+         tmp_dir="$(mktemp -d)"; trap 'rm -rf "$tmp_dir"' EXIT
+         tmp="$tmp_dir/payload.tar.gz"
+         gpg --quiet --decrypt --output "$tmp" "$archive"
+         tar -tzf "$tmp" >/dev/null ;;
+  *) echo "Unsupported archive extension. Expected .age or .gpg." >&2; exit 2 ;;
+esac
+echo "[OK] checksum (if present), decryption, and tar listing all succeeded."
+echo "This validates readability, not application-level restoration."
