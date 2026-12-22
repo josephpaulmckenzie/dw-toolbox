@@ -48,6 +48,7 @@ import { doctorBossCommand } from './commands/doctor.js';
 import { sonicCommand } from './commands/sonic.js';
 import { masterCommand } from './commands/master.js';
 import { lanCommand } from './commands/lan.js';
+import { companionCommand } from './commands/companion.js';
 import { commandAliases, resolveCommandAlias } from './commands/roster-aliases.js';
 import { sourceBackup, dataBackup, dataVerify, dataRestoreDrill } from './commands/backup.js';
 import {
@@ -96,7 +97,7 @@ const families: Readonly<Record<string, readonly string[]>> = {
 /**
  * Old one-word names are permanent aliases for the canonical two-word
  * names: they route identically, with no deprecation warning, and do not
- * inflate the 56 canonical leaf-command count. See `dw help aliases`.
+ * inflate the 57 canonical leaf-command count. See `dw help aliases`.
  */
 const legacyAliases: Readonly<Record<string, string>> = {
   status: 'git status',
@@ -234,6 +235,7 @@ const routes: Readonly<Record<string, CommandHandler>> = {
   doctor: () => doctorBossCommand(args),
   sonic: () => sonicCommand(args),
   master: () => masterCommand(args),
+  companion: () => companionCommand(args),
   'project snapshot': () => snapshotCommand(projectArgument()),
   'backup verify': () => backupVerifyCommand(args[0] ?? ''),
   'cleanup preview': () => cleanupPreview(projectArgument()),
@@ -286,9 +288,10 @@ const routes: Readonly<Record<string, CommandHandler>> = {
 const helpRows = [
   ['git status [PATH]', 'Git branch, commit, worktree, and recent history'],
   ['project snapshot [PATH]', 'Write a timestamped local diagnostic report'],
-  ['doctor [PATH]', 'The Doctor: prerequisites, plus roster checkup with no path'],
+  ['doctor [PATH] [--all]', 'The Doctor: prerequisites, roster checkup, --all cross-repo'],
   ['sonic scan|fix|<target>', 'Sonic screwdriver: numbered findings, fix with a yes each'],
   ['master list|enable|disable', 'The Master: scheduler — always watching, roster jobs on time'],
+  ['companion [--dry-run]', 'First-run onboarding: checks, host exports, master jobs, LAN pins'],
   ['project test [PATH]', 'Run project checks in sequence'],
   ['project preflight [PATH]', 'Check repository readiness and prerequisites'],
   ['git release-check [PATH]', 'Review release readiness against origin/main'],
@@ -353,6 +356,7 @@ function usage(): void {
         'doctor',
         'sonic',
         'master',
+        'companion',
         'project test',
         'project preflight',
         'git release-check',
@@ -480,9 +484,10 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'Alias: dw snapshot (permanent).',
   ],
   doctor: [
-    'Usage: dw doctor [PROJECT_PATH] [--quiet] [--no-animation]',
+    'Usage: dw doctor [PROJECT_PATH] [--all] [--quiet] [--no-animation]',
     'The Doctor is the boss command — everything goes through him. With a PROJECT_PATH, checks the local development environment and project prerequisites, including Node, npm, Git, Docker/Colima, AWS CLI, SAM, Python, Playwright, and toolkit container availability, exactly as before.',
     'With no path, runs that same prerequisite check for the default project (CV_PROJECT_DIR, then the current directory), then conducts the whole roster as one checkup: Cyberman systems answering, Dalek reclaimable junk, latest Weeping Angel snapshot and its age, and a Whisper sweep of the current directory when it is a git repo (finding count only, values never shown). Ends with the Doctor verdict: healthy means every system answering, a snapshot no older than a week, and no whispered secrets. Dalek junk is reported but never makes the verdict unhealthy.',
+    'dw doctor --all adds a cross-repo summary of every git repo in ~/Documents/Code (DW_SONIC_CODE_ROOT overrides, same convention as sonic): branch, dirty count, behind/ahead upstream, no-remote/no-upstream/detached flags, and a totals line. --all takes no path; unknown flags exit 2. The verdict logic is unchanged by --all.',
     'Read-only and diagnostic; it does not install missing tools, delete junk, take snapshots, or modify cloud resources. Exit code is always 0, like the legacy doctor — the verdict line carries the health signal. No portrait: the Doctor is the boss, not an enemy.',
   ],
   sonic: [
@@ -503,6 +508,11 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
     'The Master — scheduler. Always watching, always scheming; the drums are a heartbeat schedule. The Doctor diagnoses, sonic fixes, the Master makes the roster do its jobs on time. Jobs are an allowlist only (angel-snapshot, dalek-scan, whisper-scan, doctor-checkup, sonic-scan) — no arbitrary commands and no scheduled git sync/push ever.',
     'enable writes ~/Library/LaunchAgents/com.joseph.dw-master.<job>.plist and launchctl-bootstraps it, printing exactly what will run and when. Nothing is enabled by default or by the installer. disable boots the agent out and removes the plist. run executes a job now in the foreground (the LaunchAgent invokes the same path with --scheduled). list shows schedule, enabled state, and last run/result; log tails run history.',
     'angel-snapshot is the only scheduled mutating job, and its Whisper secret pre-scan still applies: a scheduled snapshot aborts if the source whispers, unless the job was enabled with --force-secrets explicitly (recorded in config). dalek-scan is report-only on schedule, never exterminate. State lives in ~/Library/Application Support/dw-toolbox/master.json (0600), logs in ~/Library/Logs/dw-toolbox/master-<job>.log. Portrait in help only; runs clean.',
+  ],
+  companion: [
+    'Usage: dw companion [--dry-run]',
+    'First-run onboarding for a fresh clone of the public dw-toolbox repo. Checks Node >= 24, git present, and the dw test self route, explains the DW_TARDIS_PHONE_HOST / DW_TARDIS_SERVER_HOST / DW_TARDIS_MAC_AGENT_HOST LAN host exports, then offers setup one item at a time, each needing its own terminal yes: append missing exports to ~/.zprofile (prompted values with dw lan pin defaults; existing export lines are never overwritten or duplicated), enable Master scheduler jobs chosen from the allowlist (delegated to dw master enable), and pin LAN devices (delegated to dw lan expect).',
+    'Non-TTY runs and --dry-run print the plan only and change nothing. Companion never commits, pushes, or enables a schedule by itself. Exit 0 when the walkthrough completes (failed checks are reported, not fatal); unknown arguments exit 2. TARDIS-door portrait in help only; runs clean.',
   ],
   'project test': [
     'Usage: dw project test [PROJECT_PATH]',
@@ -740,7 +750,7 @@ const detailedHelp: Readonly<Record<string, readonly string[]>> = {
   ],
   'test self': [
     'Usage: dw test self',
-    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 56 command help routes without requiring source or test files.',
+    'In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 57 command help routes without requiring source or test files.',
     'The separate test integration and test hardening commands require a source checkout; packaged installs exclude test files.',
     'Alias: dw self-test (permanent).',
   ],
@@ -840,7 +850,7 @@ function printAliases(): void {
     '',
     'Old names are permanent aliases: they route identically to the canonical',
     'two-word names, with no deprecation warning, and do not add to the',
-    '56 canonical leaf commands.',
+    '57 canonical leaf commands.',
     '',
   ];
   for (const [oldName, canonical] of Object.entries(legacyAliases)) {
@@ -916,6 +926,7 @@ async function dispatch(): Promise<number> {
     if (topic === 'sonic') return sonicCommand(['--help']);
     if (topic === 'master') return masterCommand(['--help']);
     if (topic === 'lan') return lanCommand(['--help']);
+    if (topic === 'companion') return companionCommand(['--help']);
     if (topic === 'novnc') return noVncCommand(['--help']);
     if (topic === 'mcp') return mcpCommand(['--help']);
     if (topic === 'deploy') {
@@ -979,6 +990,7 @@ async function dispatch(): Promise<number> {
     'sonic',
     'master',
     'lan',
+    'companion',
   ].includes(command);
   if (!ownsHelp && (args.includes('--help') || args.includes('-h'))) {
     if (printCommandHelp(command)) return 0;

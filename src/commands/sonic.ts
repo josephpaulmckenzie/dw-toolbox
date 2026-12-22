@@ -107,7 +107,8 @@ export const SONIC_TARGETS = [
 const SNAPSHOT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const TIME_MACHINE_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
-function codeRoot(options: SonicOptions): string {
+/** Repo root for cross-repo scans: DW_SONIC_CODE_ROOT, else ~/Documents/Code. */
+export function sonicCodeRoot(options: Pick<SonicOptions, 'env' | 'home'> = {}): string {
   const env = options.env ?? process.env;
   const home = options.home ?? env.HOME ?? os.homedir();
   return env.DW_SONIC_CODE_ROOT ?? path.join(home, 'Documents', 'Code');
@@ -149,15 +150,80 @@ async function listRepos(root: string): Promise<string[]> {
   return repos;
 }
 
+/** One repo's cross-repo summary: branch, dirt, upstream distance, flags. */
+export interface RepoSummary {
+  name: string;
+  path: string;
+  /** Branch name; undefined when HEAD is detached. */
+  branch: string | undefined;
+  detached: boolean;
+  dirtyCount: number;
+  hasRemote: boolean;
+  /** True only when a remote exists, HEAD is on a branch, and it tracks nothing. */
+  noUpstream: boolean;
+  /** Commits ahead/behind upstream; undefined when not comparable. */
+  ahead: number | undefined;
+  behind: number | undefined;
+}
+
+/**
+ * Summarize one repo read-only (shared by sonic git findings and
+ * `dw doctor --all`, so the two never drift). Upstream distance is
+ * only comparable with a remote and a checked-out branch.
+ */
+export async function repoSummary(repo: string): Promise<RepoSummary> {
+  const branchResult = await git(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branch = branchResult.code === 0 ? branchResult.stdout.trim() : '';
+  const detached = !branch;
+
+  const status = await git(repo, ['status', '--porcelain=v1', '--untracked-files=all']);
+  const dirtyCount =
+    status.code === 0 ? status.stdout.split('\n').filter((line) => line.trim()).length : 0;
+
+  const remotes = await git(repo, ['remote']);
+  const hasRemote = remotes.code === 0 && remotes.stdout.trim().length > 0;
+
+  let noUpstream = false;
+  let ahead: number | undefined;
+  let behind: number | undefined;
+  if (hasRemote && !detached) {
+    const upstream = await git(repo, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']);
+    if (upstream.code !== 0) {
+      noUpstream = true;
+    } else {
+      const [aheadText, behindText] = upstream.stdout.trim().split(/\s+/);
+      ahead = Number(aheadText ?? 0);
+      behind = Number(behindText ?? 0);
+    }
+  }
+
+  return {
+    name: path.basename(repo),
+    path: repo,
+    branch: detached ? undefined : branch,
+    detached,
+    dirtyCount,
+    hasRemote,
+    noUpstream,
+    ahead,
+    behind,
+  };
+}
+
+/** Summarize every git repo directly under root (missing root = none). */
+export async function repoSummaries(root: string): Promise<RepoSummary[]> {
+  const repos = await listRepos(root);
+  return Promise.all(repos.map((repo) => repoSummary(repo)));
+}
+
 async function gitFindings(repo: string): Promise<SonicFinding[]> {
-  const name = path.basename(repo);
+  const summary = await repoSummary(repo);
+  const { name, detached, dirtyCount } = summary;
   const findings: SonicFinding[] = [];
   const add = (finding: Omit<SonicFinding, 'category'>): void => {
     findings.push({ category: 'git', ...finding });
   };
 
-  const branch = await git(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  const detached = branch.code !== 0 || !branch.stdout.trim();
   if (detached) {
     add({
       key: `git:${name}:detached`,
@@ -168,22 +234,17 @@ async function gitFindings(repo: string): Promise<SonicFinding[]> {
     });
   }
 
-  const status = await git(repo, ['status', '--porcelain=v1', '--untracked-files=all']);
-  const dirtyCount =
-    status.code === 0 ? status.stdout.split('\n').filter((line) => line.trim()).length : 0;
   if (dirtyCount > 0) {
     add({
       key: `git:${name}:dirty`,
       severity: 'medium',
       title: `${name}: dirty worktree`,
-      evidence: `${dirtyCount} changed/untracked path(s) on ${detached ? 'detached HEAD' : branch.stdout.trim()}.`,
+      evidence: `${dirtyCount} changed/untracked path(s) on ${detached ? 'detached HEAD' : summary.branch}.`,
       fixLabel: 'no automatic fix — sonic never commits for you (dw git status)',
     });
   }
 
-  const remotes = await git(repo, ['remote']);
-  const hasRemote = remotes.code === 0 && remotes.stdout.trim().length > 0;
-  if (!hasRemote) {
+  if (!summary.hasRemote) {
     add({
       key: `git:${name}:no-remote`,
       severity: 'medium',
@@ -191,41 +252,36 @@ async function gitFindings(repo: string): Promise<SonicFinding[]> {
       evidence: 'No git remote configured; this repo exists only on this machine.',
       fixLabel: 'no safe automatic fix — add a remote yourself',
     });
-  } else if (!detached) {
-    const upstream = await git(repo, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']);
-    if (upstream.code !== 0) {
+  } else if (summary.noUpstream) {
+    add({
+      key: `git:${name}:no-upstream`,
+      severity: 'low',
+      title: `${name}: no upstream branch`,
+      evidence: `Branch ${summary.branch} does not track a remote branch.`,
+      fixLabel: 'no safe automatic fix — set upstream yourself (dw git check)',
+    });
+  } else if (summary.behind !== undefined && summary.ahead !== undefined) {
+    const { ahead, behind } = summary;
+    if (behind > 0) {
+      const fixable = dirtyCount === 0;
       add({
-        key: `git:${name}:no-upstream`,
-        severity: 'low',
-        title: `${name}: no upstream branch`,
-        evidence: `Branch ${branch.stdout.trim()} does not track a remote branch.`,
-        fixLabel: 'no safe automatic fix — set upstream yourself (dw git check)',
+        key: `git:${name}:behind`,
+        severity: 'medium',
+        title: `${name}: behind upstream`,
+        evidence: `${behind} commit(s) behind upstream${ahead > 0 ? `, ${ahead} ahead` : ''}${fixable ? ', worktree clean' : ', worktree dirty'}.`,
+        fixLabel: fixable
+          ? `dw git sync ${repo} (fetch, rebase, cc-update, push)`
+          : 'clean the worktree first, then dw git sync',
+        ...(fixable ? { fixKind: 'git-sync' as const, repoPath: repo } : {}),
       });
-    } else {
-      const [aheadText, behindText] = upstream.stdout.trim().split(/\s+/);
-      const ahead = Number(aheadText ?? 0);
-      const behind = Number(behindText ?? 0);
-      if (behind > 0) {
-        const fixable = dirtyCount === 0;
-        add({
-          key: `git:${name}:behind`,
-          severity: 'medium',
-          title: `${name}: behind upstream`,
-          evidence: `${behind} commit(s) behind upstream${ahead > 0 ? `, ${ahead} ahead` : ''}${fixable ? ', worktree clean' : ', worktree dirty'}.`,
-          fixLabel: fixable
-            ? `dw git sync ${repo} (fetch, rebase, cc-update, push)`
-            : 'clean the worktree first, then dw git sync',
-          ...(fixable ? { fixKind: 'git-sync' as const, repoPath: repo } : {}),
-        });
-      } else if (ahead > 0) {
-        add({
-          key: `git:${name}:ahead`,
-          severity: 'low',
-          title: `${name}: ahead of upstream`,
-          evidence: `${ahead} commit(s) not pushed yet.`,
-          fixLabel: `push when ready: dw git sync ${repo}`,
-        });
-      }
+    } else if (ahead > 0) {
+      add({
+        key: `git:${name}:ahead`,
+        severity: 'low',
+        title: `${name}: ahead of upstream`,
+        evidence: `${ahead} commit(s) not pushed yet.`,
+        fixLabel: `push when ready: dw git sync ${repo}`,
+      });
     }
   }
 
@@ -506,7 +562,7 @@ export async function sonicScan(
   const collect = async (category: SonicCategory): Promise<SonicFinding[]> => {
     switch (category) {
       case 'git': {
-        const repos = await listRepos(codeRoot(options));
+        const repos = await listRepos(sonicCodeRoot(options));
         const perRepo = await Promise.all(repos.map((repo) => gitFindings(repo)));
         return perRepo.flat();
       }
@@ -703,7 +759,7 @@ async function resolveSelection(
   if ((SONIC_TARGETS as readonly string[]).includes(word)) {
     return { kind: 'target', target: word as (typeof SONIC_TARGETS)[number] };
   }
-  const repos = await listRepos(codeRoot(options));
+  const repos = await listRepos(sonicCodeRoot(options));
   const repo = repos.find((candidate) => path.basename(candidate) === word);
   if (repo) return { kind: 'repo', repoPath: repo };
   return undefined;

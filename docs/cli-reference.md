@@ -49,11 +49,13 @@ Review the generated report before sharing it because it contains local environm
 ### doctor
 
 ```text
-Usage: dw doctor [PROJECT_PATH] [--quiet] [--no-animation]
+Usage: dw doctor [PROJECT_PATH] [--all] [--quiet] [--no-animation]
 
 The Doctor is the boss command. With a PROJECT_PATH, checks the local development environment and project prerequisites, including Node, npm, Git, Docker/Colima, AWS CLI, SAM, Python, Playwright, and toolkit container availability. It also reports source/encrypted backup destinations, age/GPG availability, and Time Machine destination status. That path mode is unchanged from the original doctor.
 
 With no path, runs that same prerequisite check for the default project (CV_PROJECT_DIR, then the current directory), then conducts the whole roster as one checkup: Cyberman systems answering (N/4), Dalek reclaimable junk summary, latest Weeping Angel snapshot and its age, and a Whisper sweep of the current directory when it is a git repo (finding count only, values never shown; skipped with a note otherwise). Ends with the Doctor verdict: healthy means every system answering, a snapshot no older than a week, and no whispered secrets. Dalek junk is reported but never makes the verdict unhealthy. Roster sections are read-only and never fatal; a failed section reports itself unavailable and becomes an attention item.
+
+`dw doctor --all` adds a cross-repo summary of every git repo in ~/Documents/Code (DW_SONIC_CODE_ROOT overrides, same convention as sonic, whose repo-summary helpers it reuses): branch, dirty count, behind/ahead upstream, no-remote/no-upstream/detached flags, and a totals line. --all takes no path; unknown doctor flags exit 2. The verdict logic is unchanged by --all, and bare/path output is unchanged when --all is absent.
 
 This is diagnostic; it does not install missing tools, create backup destinations, delete junk, take snapshots, or modify cloud resources. Exit code is always 0, like the legacy doctor — the verdict line carries the health signal. No portrait: the Doctor is the boss, not an enemy.
 ```
@@ -134,6 +136,28 @@ exterminates on schedule. State: ~/Library/Application
 Support/dw-toolbox/master.json (0600, atomic writes); logs
 ~/Library/Logs/dw-toolbox/master-<job>.log. Off macOS, enable writes
 the plist only and says so. Portrait in help only; runs clean.
+```
+
+### companion
+
+```text
+Usage: dw companion [--dry-run]
+
+First-run onboarding for a fresh clone of the public dw-toolbox repo.
+Checks Node >= 24, git present, and the dw test self route, explains
+the DW_TARDIS_PHONE_HOST / DW_TARDIS_SERVER_HOST /
+DW_TARDIS_MAC_AGENT_HOST LAN host exports, then offers setup one item
+at a time, each needing its own terminal yes: append missing exports
+to ~/.zprofile (prompted values with dw lan pin defaults; existing
+export lines are never overwritten or duplicated), enable Master
+scheduler jobs chosen from the allowlist (delegated to dw master
+enable), and pin LAN devices (delegated to dw lan expect).
+
+Non-TTY runs and --dry-run print the plan only and change nothing.
+Companion never commits, pushes, or enables a schedule by itself.
+Exit 0 when the walkthrough completes (failed checks are reported,
+not fatal); unknown arguments exit 2. TARDIS-door portrait in help
+only; runs clean.
 ```
 
 ### project test
@@ -583,7 +607,7 @@ Review the report before sharing. It is not a database backup and does not inclu
 ```text
 Usage: dw test self
 
-In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 56 command help routes without requiring source or test files.
+In a source checkout, checks CLI registration and runs the focused integration and hardening suites. In a packaged install, validates all 57 command help routes without requiring source or test files.
 
 The separate test integration and test hardening commands require a source checkout; packaged installs report this clearly because test files are excluded.
 

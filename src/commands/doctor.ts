@@ -9,6 +9,11 @@
  * and a verdict. All roster sections are read-only, short-timeout,
  * and never fatal — a section that fails reports itself unavailable
  * and becomes an attention item instead of crashing the checkup.
+ * `dw doctor --all` adds a cross-repo summary of every git repo in
+ * ~/Documents/Code (DW_SONIC_CODE_ROOT overrides, same convention as
+ * sonic, whose repo-summary helpers it reuses): branch, dirty count,
+ * behind/ahead upstream, no-remote/no-upstream/detached flags, and a
+ * totals line. The verdict logic is unchanged by --all.
  *
  * Exit code stays 0 in both modes, exactly like the legacy doctor:
  * this is a diagnostic report, not a gate, so scripts that already
@@ -27,6 +32,7 @@ import { cybermanChecks } from './cyberman.js';
 import { formatBytes, scanDalek, type DalekReport } from './dalek.js';
 import { angelList, type AngelManifest } from './angel.js';
 import { whisperScan, type WhisperFinding } from './whisper.js';
+import { repoSummaries, sonicCodeRoot, type RepoSummary } from './sonic.js';
 import type { TardisCheckResult } from './tardis.js';
 
 export interface DoctorOptions {
@@ -45,6 +51,8 @@ export interface DoctorOptions {
   snapshots?: () => Promise<AngelManifest[]>;
   /** Inject the Whisper sweep (tests). */
   whisper?: (target: string) => Promise<WhisperFinding[]>;
+  /** Inject cross-repo summaries for --all (tests). */
+  repos?: () => Promise<RepoSummary[]>;
 }
 
 /** Snapshot older than this earns an attention item. */
@@ -103,10 +111,51 @@ async function settle<T>(promise: Promise<T>): Promise<{ value?: T; error?: stri
   }
 }
 
+function upstreamLabel(summary: RepoSummary): string {
+  if (!summary.hasRemote) return 'no remote';
+  if (summary.detached) return 'upstream not checked (detached)';
+  if (summary.noUpstream || summary.ahead === undefined || summary.behind === undefined) {
+    return 'no upstream';
+  }
+  if (summary.ahead === 0 && summary.behind === 0) return 'even with upstream';
+  if (summary.behind > 0 && summary.ahead > 0) {
+    return `${summary.behind} behind, ${summary.ahead} ahead of upstream`;
+  }
+  return summary.behind > 0
+    ? `${summary.behind} behind upstream`
+    : `${summary.ahead} ahead of upstream`;
+}
+
+/** Cross-repo section lines for --all: per-repo summary plus totals. */
+export function renderRepoSummaries(summaries: RepoSummary[], root: string): string[] {
+  const lines = ['', `Cross-repo checkup (${root}):`];
+  if (summaries.length === 0) lines.push('  no git repos found');
+  for (const summary of summaries) {
+    lines.push(
+      `  ${summary.name}: ${summary.detached ? 'detached HEAD' : summary.branch}, ` +
+        `${summary.dirtyCount === 0 ? 'clean' : `${summary.dirtyCount} dirty path(s)`}, ` +
+        upstreamLabel(summary),
+    );
+  }
+  const dirtyRepos = summaries.filter((summary) => summary.dirtyCount > 0);
+  const dirtyPaths = dirtyRepos.reduce((total, summary) => total + summary.dirtyCount, 0);
+  const count = (flag: (summary: RepoSummary) => boolean): number => summaries.filter(flag).length;
+  lines.push(
+    `Totals: ${summaries.length} repo(s), ${dirtyRepos.length} dirty (${dirtyPaths} path(s)), ` +
+      `${count((summary) => (summary.behind ?? 0) > 0)} behind, ` +
+      `${count((summary) => (summary.ahead ?? 0) > 0)} ahead, ` +
+      `${count((summary) => !summary.hasRemote)} no remote, ` +
+      `${count((summary) => summary.noUpstream)} no upstream, ` +
+      `${count((summary) => summary.detached)} detached HEAD`,
+  );
+  return lines;
+}
+
 /**
- * CLI entry: dw doctor [PATH] [--quiet] [--no-animation].
+ * CLI entry: dw doctor [PATH] [--all] [--quiet] [--no-animation].
  * A path argument means legacy mode only, byte-for-byte the old
- * behavior. No path means the full roster checkup.
+ * behavior. No path means the full roster checkup; --all (no path)
+ * adds the cross-repo summary. Unknown flags exit 2.
  */
 export async function doctorBossCommand(
   args: string[],
@@ -115,10 +164,13 @@ export async function doctorBossCommand(
   const write = options.write ?? ((text: string) => void process.stdout.write(text));
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const positional = args.filter((arg) => arg !== '--quiet' && arg !== '--no-animation');
+  const all = args.includes('--all');
+  const positional = args.filter(
+    (arg) => arg !== '--quiet' && arg !== '--no-animation' && arg !== '--all',
+  );
   const unknownFlags = positional.filter((arg) => arg.startsWith('-'));
-  if (unknownFlags.length > 0 || positional.length > 1) {
-    write('Usage: dw doctor [PROJECT_PATH] [--quiet] [--no-animation]\n');
+  if (unknownFlags.length > 0 || positional.length > 1 || (all && positional.length === 1)) {
+    write('Usage: dw doctor [PROJECT_PATH] [--all] [--quiet] [--no-animation]\n');
     return 2;
   }
 
@@ -133,20 +185,25 @@ export async function doctorBossCommand(
   const home = options.home ?? env.HOME ?? os.homedir();
   const now = options.now ?? new Date();
 
-  const [systemsResult, dalekResult, snapshotsResult, whisperResult] = await Promise.all([
-    settle(options.checks ? options.checks() : cybermanChecks(env)),
-    settle(options.dalekScan ? options.dalekScan() : scanDalek({ home })),
-    settle(options.snapshots ? options.snapshots() : angelList({ home })),
-    settle(
-      (async (): Promise<WhisperFinding[] | undefined> => {
-        const isRepo = await access(path.join(cwd, '.git'), constants.F_OK)
-          .then(() => true)
-          .catch(() => false);
-        if (!isRepo) return undefined;
-        return options.whisper ? options.whisper(cwd) : whisperScan(cwd);
-      })(),
-    ),
-  ]);
+  const codeRoot = sonicCodeRoot({ env, home });
+  const [systemsResult, dalekResult, snapshotsResult, whisperResult, reposResult] =
+    await Promise.all([
+      settle(options.checks ? options.checks() : cybermanChecks(env)),
+      settle(options.dalekScan ? options.dalekScan() : scanDalek({ home })),
+      settle(options.snapshots ? options.snapshots() : angelList({ home })),
+      settle(
+        (async (): Promise<WhisperFinding[] | undefined> => {
+          const isRepo = await access(path.join(cwd, '.git'), constants.F_OK)
+            .then(() => true)
+            .catch(() => false);
+          if (!isRepo) return undefined;
+          return options.whisper ? options.whisper(cwd) : whisperScan(cwd);
+        })(),
+      ),
+      all
+        ? settle(options.repos ? options.repos() : repoSummaries(codeRoot))
+        : Promise.resolve(undefined),
+    ]);
 
   const sectionErrors: string[] = [];
   const lines: string[] = ['', 'The Doctor — roster checkup', ''];
@@ -208,6 +265,15 @@ export async function doctorBossCommand(
         ? 'Whisper Men: no leaked secrets found here (dw whisper scan)'
         : `Whisper Men: ${whisperFindings} possible leaked secret(s) here — values never shown (dw whisper scan)`,
     );
+  }
+
+  if (all && reposResult) {
+    if (reposResult.value) {
+      lines.push(...renderRepoSummaries(reposResult.value, codeRoot));
+    } else {
+      sectionErrors.push(`Cross-repo checkup unavailable: ${reposResult.error}`);
+      lines.push('', `Cross-repo checkup (${codeRoot}): unavailable`);
+    }
   }
 
   const verdict = doctorVerdict({

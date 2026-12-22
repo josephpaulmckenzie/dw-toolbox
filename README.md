@@ -38,6 +38,7 @@ and deployment orchestration remains inside its existing container.
 | Materialize (TARDIS)      | Police-box materialization + Cyberman setup status board; Angel time travel                            |
 | Point-and-buzz (Sonic)    | Numbered findings across the toolbox; per-item-yes fixes delegating to safe actions                    |
 | Scheduler (Master)        | Always watching: allowlisted roster jobs on macOS LaunchAgent schedules, nothing enabled by default    |
+| Onboarding (Companion)    | First-run setup for a fresh clone: checks, LAN host exports, Master jobs, LAN pins — per-item yes only |
 | Device control (Cyberman) | Cyberman systems board, open Command Center dashboard, run cc-update upgrade                           |
 
 ## Requirements
@@ -81,9 +82,33 @@ it with `ln -sf "$PWD/dist/cli.js" ~/bin/dw` if it ever goes missing.
 that global developer link with `npm unlink -g dw-toolbox`. The legacy Bash
 launcher is preserved separately as `~/bin/cv-bash`.
 
-Packed installs contain the compiled runtime and operator documentation, not the TypeScript source or test suite. The `prepack` hook rebuilds `dist`; packaged `dw test self` validates all 56 command help routes. Focused integration and hardening test commands remain source-checkout-only.
+Packed installs contain the compiled runtime and operator documentation, not the TypeScript source or test suite. The `prepack` hook rebuilds `dist`; packaged `dw test self` validates all 57 command help routes. Focused integration and hardening test commands remain source-checkout-only.
 
 Use `dw` for the TypeScript CLI. Use `cv-bash` only when comparing against or temporarily falling back to the preserved Bash implementation.
+
+### Getting started: `dw companion`
+
+New clone? Run the companion first:
+
+```sh
+dw companion            # terminal walkthrough, one yes per change
+dw companion --dry-run  # plan only, changes nothing
+```
+
+`dw companion` is the first-run onboarding: it checks Node >= 24, git
+present, and the `dw test self` route, explains the `DW_TARDIS_*` LAN
+host exports (`DW_TARDIS_PHONE_HOST` for the Moto G CybermanWatch
+phone API, `DW_TARDIS_SERVER_HOST` for the iPhone 7 CybermanServer,
+`DW_TARDIS_MAC_AGENT_HOST` for the Mac CybermanMac agent), and then
+offers — in a terminal only, each with its own yes — to append missing
+exports to `~/.zprofile` (prompted values, defaults from your `dw lan`
+pins; existing export lines are never overwritten or duplicated),
+enable Master scheduler jobs chosen from the allowlist (delegated to
+`dw master enable`), and pin LAN devices (delegated to
+`dw lan expect`). Non-TTY runs and `--dry-run` print the plan and
+change nothing. Companion never commits, pushes, or enables a
+schedule by itself. It sits after the Master in help: Doctor
+diagnoses, sonic fixes, Master schedules, companion onboards.
 
 ## Usage
 
@@ -101,7 +126,7 @@ The Doctor Who naming is not just decoration — each enemy has a job:
 
 | Who                   | Job                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **The Doctor**        | The boss — everything goes through him. `dw doctor` with no path runs the prerequisite check, then conducts the whole roster as one checkup: Cyberman systems answering, Dalek reclaimable junk, latest Angel snapshot and its age, Whisper sweep of the current repo, and a verdict. `dw doctor [PATH]` is the original prerequisite check, unchanged. No portrait — he's the boss, not an enemy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| **The Doctor**        | The boss — everything goes through him. `dw doctor` with no path runs the prerequisite check, then conducts the whole roster as one checkup: Cyberman systems answering, Dalek reclaimable junk, latest Angel snapshot and its age, Whisper sweep of the current repo, and a verdict. `dw doctor --all` adds a cross-repo summary of every git repo in `~/Documents/Code` (`DW_SONIC_CODE_ROOT` overrides, same convention as sonic): branch, dirty count, behind/ahead upstream, no-remote/no-upstream/detached flags, and a totals line; the verdict logic is unchanged. `dw doctor [PATH]` is the original prerequisite check, unchanged. No portrait — he's the boss, not an enemy.                                                                                                                                                                                                                                                                                                                             |
 | **Sonic screwdriver** | Point-and-buzz. `dw sonic scan [SCOPE]` is read-only numbered findings across git/aws/system/backup/diagnostics (or one repo); `dw sonic fix [N\|SCOPE]` re-scans and walks findings with a per-item yes, delegating to existing safe actions only (git sync, angel snapshot, dalek exterminate dry-run-first, cyberman upgrade); `dw sonic <target>` diagnoses one repo/angel/dalek/cyberman/tardis/whisper/doctor/lan and offers its fixes on the spot; the system category carries one aggregated LAN drift/not-answering finding when `dw lan check` is not clean (point-only, never auto-fixed). Never auto-fixes secrets, cloud changes, dirty-worktree commits, force-push, merge, or permanent delete; mutating fixes need a terminal yes. Sits right after the Doctor in help: he diagnoses, sonic acts. Portrait in help only.                                                                                                                                                                            |
 | **The Master**        | Scheduler — always watching, always scheming; the drums are a heartbeat schedule. `dw master list` shows the allowlisted jobs (`angel-snapshot` weekly, `dalek-scan`, `whisper-scan`, `doctor-checkup`, `sonic-scan`), schedules, enabled state, and last run/result. `dw master enable <job> [--daily HH:MM\|--weekly DAY HH:MM\|--every Nh]` writes a LaunchAgent plist and bootstraps it, printing exactly what will run and when; `disable` boots it out and removes the plist; `run <job>` executes now; `log [job]` tails history. Nothing is enabled by default or by the installer, there are no arbitrary commands, and no git sync/push is ever scheduled. `angel-snapshot` is the only scheduled mutating job and keeps its Whisper secret pre-scan: scheduled snapshots abort if the source whispers unless enabled with `--force-secrets` explicitly. `dalek-scan` is report-only on schedule. Sits right after sonic in help: Doctor diagnoses, sonic fixes, Master schedules. Portrait in help only. |
 | **Cybermen**          | Device control. `dw cyberman` prints DELETE. DELETE. and lands a status board for the Cyberman systems — Command Center and CybermanMac agent on the Mac, the Moto G CybermanWatch phone API, the iPhone 7 CybermanServer; `dw cyberman open` opens the Command Center dashboard, and `dw cyberman upgrade` runs `~/bin/cc-update` (the one mutating roster subcommand). The Cybermen themselves live in separate Cyberman apps — CybermanWatch (Apple Watch ↔ Moto G bridge), Cyberman Command Center (Mac dashboard), and CybermanServer (jailbroken iPhone 7 home server). `dw git sync` also runs `cc-update` as part of its fetch → rebase → update → push sequence.                                                                                                                                                                                                                                                                                                                                           |
@@ -133,7 +158,7 @@ the test family and `dw test --help` shows that family; likewise
 are the backup family and `dw backup --help` shows that family. Roster
 aliases work too: `dw daleks`, `dw angels`, `dw whisperman`,
 `dw whispermen`, and `dw cybermen` route to the canonical commands
-(aliases don't inflate the 56 canonical leaf-command count). Roster portraits show in
+(aliases don't inflate the 57 canonical leaf-command count). Roster portraits show in
 help only (`dw dalek --help`, `dw cyberman --help`, …); command
 execution runs without art. `--quiet` / `--no-animation` are still
 accepted. The TARDIS materialization is the exception — that
@@ -144,9 +169,10 @@ animation is the command itself.
 | Command                                | Purpose                                                         |
 | -------------------------------------- | --------------------------------------------------------------- |
 | git status [PROJECT_PATH]              | Branch, commit, worktree status, and recent history             |
-| doctor [PROJECT_PATH]                  | The Doctor: prerequisites; no path adds the roster checkup      |
+| doctor [PROJECT_PATH] [--all]          | The Doctor: prerequisites; no path roster, --all cross-repo     |
 | sonic scan\|fix\|<target>              | Sonic screwdriver: numbered findings, fix with a yes each       |
 | master list\|enable\|disable\|run\|log | The Master: scheduler — roster jobs on LaunchAgent schedules    |
+| companion [--dry-run]                  | First-run onboarding: checks, host exports, Master jobs, pins   |
 | project snapshot [PROJECT_PATH]        | Private diagnostic snapshot                                     |
 | project preflight [PROJECT_PATH]       | Project readiness and required tooling                          |
 | project test [PROJECT_PATH]            | Run supported project verification scripts                      |
@@ -467,6 +493,7 @@ The audit does not start or stop MCP processes, start Colima, modify AWS resourc
 - **Snapshots:** Angel snapshots are additive archives with SHA-256 manifests; `angel restore` is dry-run only and never overwrites anything itself.
 - **Materialization:** `tardis` checks are read-only reachability probes with short timeouts — no tokens, no authenticated calls, nothing started or stopped. `tardis back` restore is dry-run only, same as `angel restore`.
 - **Master:** scheduling is opt-in per job by name; the installer enables nothing. Jobs are an allowlist (no arbitrary commands, no scheduled git sync/push, Dalek report-only). The one scheduled mutating job, `angel-snapshot`, keeps the Whisper secret pre-scan and aborts scheduled runs on findings unless `--force-secrets` was recorded at enable time. Config is mode 0600 under `~/Library/Application Support/dw-toolbox/`; logs under `~/Library/Logs/dw-toolbox/`.
+- **Companion:** onboarding is opt-in per item; non-TTY and `--dry-run` print the plan and change nothing. `~/.zprofile` edits are append-only and never duplicate or overwrite an existing export line; Master enables and LAN pins delegate to `dw master enable` / `dw lan expect`. Companion never commits, pushes, or schedules anything by itself.
 - **Sonic:** `sonic scan` is read-only (exit 1 when findings exist). `sonic fix` and point-and-buzz delegate to existing safe actions only, one terminal yes per item; non-TTY refuses to mutate. Secrets and cloud changes are never auto-fixed. Angel snapshots (sonic-triggered or direct) run a Whisper secret pre-scan first and require an explicit extra yes if the source whispers; non-interactive snapshots abort unless `--force-secrets` is given.
 - **Cybermen:** `cyberman` status checks are the same read-only probes; `cyberman open` only opens the local dashboard URL. `cyberman upgrade` is mutating — it runs the installed `~/bin/cc-update` Command Center updater and nothing else.
 - **LAN:** `lan check`/`list` are read-only probes (TCP, bounded ping, ARP table reads; no tokens, nothing started or changed on any device). `lan expect` writes only the mode-0600 lan config. Drift is reported with evidence and hand-run pin/export updates, never auto-fixed — router reservations and private Wi-Fi MAC settings stay Joseph's to change.
@@ -525,6 +552,7 @@ src/
     aws.ts
     backup.ts
     banners.ts
+    companion.ts
     cyberman.ts
     dalek.ts
     doctor.ts

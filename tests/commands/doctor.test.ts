@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -128,11 +129,140 @@ describe('dw doctor boss checkup', () => {
     expect(output).toContain('needs attention');
   });
 
+  it('bare and path output are byte-unchanged when --all is absent', async () => {
+    await mkdir(path.join(cwd, '.git'));
+    const options = {
+      ...healthyOptions(),
+      repos: async (): Promise<never> => {
+        throw new Error('repos must not be scanned without --all');
+      },
+    };
+    expect(await doctorBossCommand([], options)).toBe(0);
+    expect(output).toBe(
+      '\nThe Doctor — roster checkup\n\n' +
+        'Cybermen: 4/4 systems answering (dw cyberman)\n' +
+        'Dalek: no junk found — nothing to exterminate (dw dalek scan)\n' +
+        'Angels: latest snapshot angel-20261221-183701 (1h old) (dw angel list)\n' +
+        'Whisper Men: no leaked secrets found here (dw whisper scan)\n\n' +
+        "🪛 Doctor's verdict: Allons-y — everything's healthy.\n",
+    );
+    output = '';
+    expect(await doctorBossCommand(['/some/project'], options)).toBe(0);
+    expect(output).toBe('');
+  });
+
+  it(
+    '--all adds a cross-repo summary across fixture repos, exit 0, verdict unchanged',
+    { timeout: 30_000 },
+    async () => {
+      const git = (dir: string, args: string[]): void => {
+        execFileSync('git', args, {
+          cwd: dir,
+          stdio: 'pipe',
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'Test',
+            GIT_AUTHOR_EMAIL: 'test@example.com',
+            GIT_COMMITTER_NAME: 'Test',
+            GIT_COMMITTER_EMAIL: 'test@example.com',
+          },
+        });
+      };
+      const codeRoot = path.join(cwd, 'Code');
+      const origin = path.join(cwd, 'origin.git');
+      await mkdir(codeRoot, { recursive: true });
+      git(cwd, ['init', '--bare', '-b', 'main', origin]);
+
+      // alpha: clean, even with upstream (after pushing its second commit).
+      const alpha = path.join(codeRoot, 'alpha');
+      await mkdir(alpha);
+      git(alpha, ['init', '-b', 'main']);
+      await writeFile(path.join(alpha, 'a.txt'), 'a\n');
+      git(alpha, ['add', '.']);
+      git(alpha, ['commit', '-m', 'init']);
+      git(alpha, ['remote', 'add', 'origin', origin]);
+      git(alpha, ['push', '-u', 'origin', 'main']);
+
+      // beta: clone, one local commit (ahead), then alpha pushes (beta behind), one dirty file.
+      git(codeRoot, ['clone', origin, 'beta']);
+      const beta = path.join(codeRoot, 'beta');
+      await writeFile(path.join(beta, 'b.txt'), 'b\n');
+      git(beta, ['add', '.']);
+      git(beta, ['commit', '-m', 'beta work']);
+      await writeFile(path.join(alpha, 'a2.txt'), 'a2\n');
+      git(alpha, ['add', '.']);
+      git(alpha, ['commit', '-m', 'alpha second']);
+      git(alpha, ['push']);
+      git(beta, ['fetch']);
+      await writeFile(path.join(beta, 'dirty.txt'), 'wip\n');
+
+      // gamma: detached HEAD, no remote, clean.
+      const gamma = path.join(codeRoot, 'gamma');
+      await mkdir(gamma);
+      git(gamma, ['init', '-b', 'main']);
+      await writeFile(path.join(gamma, 'g.txt'), 'g\n');
+      git(gamma, ['add', '.']);
+      git(gamma, ['commit', '-m', 'init']);
+      git(gamma, ['checkout', '--detach', 'HEAD']);
+
+      // delta: remote configured but no upstream, two dirty paths.
+      const delta = path.join(codeRoot, 'delta');
+      await mkdir(delta);
+      git(delta, ['init', '-b', 'main']);
+      await writeFile(path.join(delta, 'd.txt'), 'd\n');
+      git(delta, ['add', '.']);
+      git(delta, ['commit', '-m', 'init']);
+      git(delta, ['remote', 'add', 'origin', origin]);
+      await writeFile(path.join(delta, 'dirty1.txt'), 'wip\n');
+      await writeFile(path.join(delta, 'dirty2.txt'), 'wip\n');
+
+      // Non-repo entries are ignored.
+      await mkdir(path.join(codeRoot, 'epsilon'));
+      await writeFile(path.join(codeRoot, 'notes.txt'), 'not a repo\n');
+
+      const options = { ...healthyOptions(), env: { DW_SONIC_CODE_ROOT: codeRoot }, home: cwd };
+      const code = await doctorBossCommand(['--all'], options);
+      expect(code).toBe(0);
+      expect(output).toContain('The Doctor — roster checkup');
+      expect(output).toContain(`Cross-repo checkup (${codeRoot}):`);
+      expect(output).toContain('  alpha: main, clean, even with upstream');
+      expect(output).toContain('  beta: main, 1 dirty path(s), 1 behind, 1 ahead of upstream');
+      expect(output).toContain('  delta: main, 2 dirty path(s), no upstream');
+      expect(output).toContain('  gamma: detached HEAD, clean, no remote');
+      expect(output).not.toContain('epsilon');
+      expect(output).toContain(
+        'Totals: 4 repo(s), 2 dirty (3 path(s)), 1 behind, 1 ahead, 1 no remote, 1 no upstream, 1 detached HEAD',
+      );
+      // Dirty/diverged repos do not change the roster verdict.
+      expect(output).toContain("Allons-y — everything's healthy");
+    },
+  );
+
+  it('--all with no repos reports an empty totals line and still exits 0', async () => {
+    const options = {
+      ...healthyOptions(),
+      env: { DW_SONIC_CODE_ROOT: path.join(cwd, 'no-such-code-root') },
+      home: cwd,
+    };
+    expect(await doctorBossCommand(['--all', '--quiet'], options)).toBe(0);
+    expect(output).toContain('  no git repos found');
+    expect(output).toContain(
+      'Totals: 0 repo(s), 0 dirty (0 path(s)), 0 behind, 0 ahead, 0 no remote, 0 no upstream, 0 detached HEAD',
+    );
+  });
+
   it('rejects unknown flags with usage and exit 2', async () => {
     const options = healthyOptions();
     const code = await doctorBossCommand(['--everything'], options);
     expect(code).toBe(2);
     expect(output).toContain('Usage: dw doctor');
+    expect(options.legacyDoctor).not.toHaveBeenCalled();
+    output = '';
+    expect(await doctorBossCommand(['--all', '--everything'], options)).toBe(2);
+    expect(output).toContain('Usage: dw doctor [PROJECT_PATH] [--all]');
+    output = '';
+    expect(await doctorBossCommand(['/some/project', '--all'], options)).toBe(2);
+    expect(output).toContain('Usage: dw doctor [PROJECT_PATH] [--all]');
     expect(options.legacyDoctor).not.toHaveBeenCalled();
   });
 });
